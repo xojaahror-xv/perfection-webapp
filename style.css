@@ -1587,6 +1587,10 @@ body.dark-mode input:checked + .slider {
     font-size: 12px;
 }
 
+.calendar-day.today {
+    border: 2px solid var(--primary-color);
+}
+
 /* --- MODERN ANIMATIONS --- */
 @keyframes fadeInSlideUp {
     from {

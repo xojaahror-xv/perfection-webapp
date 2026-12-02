@@ -1,16 +1,24 @@
 import asyncio
-import logging
 import html
+import logging
+import os
 from aiogram import Bot, Dispatcher, types
+from aiogram.enums import ParseMode
 from aiogram.filters import CommandStart
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
-from aiogram.enums import ParseMode
 
-# BU YERGA O'Z BOTINGIZ TOKENINI QO'YING (BotFather dan olinadi)
-BOT_TOKEN = "8713957586:AAGmtvnbrJpkiwy9IuvR2gF0bHwn8OBFGXY"
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
 
-# BU YERGA WEB APP SULKASINI QO'YING (HTTPS bo'lishi shart)
-WEB_APP_URL = "https://xojaahror-xv.github.io/perfection-webapp/" 
+# BOT_TOKEN ni muhit o'zgaruvchisi (environment variable) yoki .env fayldan oling.
+# Tokenni hech qachon ochiq kodga yozmang!
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
+
+# Web App havolasi (HTTPS bo'lishi shart)
+WEB_APP_URL = os.environ.get("WEB_APP_URL", "https://xojaahror-xv.github.io/perfection-webapp/").strip()
 
 dp = Dispatcher()
 
@@ -78,7 +86,10 @@ async def help_callback_handler(callback_query: types.CallbackQuery):
         logging.error(f"Callback query handler error: {e}")
 
 async def main():
+    if not BOT_TOKEN:
+        raise RuntimeError("BOT_TOKEN topilmadi! Muhit o'zgaruvchisiga (@BotFather token) kiriting.")
     bot = Bot(token=BOT_TOKEN)
+    await bot.delete_webhook(drop_pending_updates=True)
     print("Bot ishga tushdi... (Web App tugmasi tayyor)")
     await dp.start_polling(bot)
 

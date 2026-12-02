@@ -1889,13 +1889,13 @@
         import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
         const firebaseConfig = {
-            apiKey: "AIzaSyCl8oeI8yYddF-YuSuhCGN6fqZiEechjn8",
-            authDomain: "perfection-school.firebaseapp.com",
-            projectId: "perfection-school",
-            storageBucket: "perfection-school.firebasestorage.app",
-            messagingSenderId: "793168534663",
-            appId: "1:793168534663:web:ad375713f143481b4a2c22",
-            measurementId: "G-87NPRELTDH"
+            apiKey: "AIzaSyA8EUgNduxpAJzGmCrE9j7C4FhMGHb9p98",
+            authDomain: "perfection-english.firebaseapp.com",
+            projectId: "perfection-english",
+            storageBucket: "perfection-english.firebasestorage.app",
+            messagingSenderId: "463266732967",
+            appId: "1:463266732967:web:55cabf7ec04024eaddf482",
+            measurementId: "G-4Z6ZG1H57G"
         };
 
         const app = initializeApp(firebaseConfig);
@@ -2118,23 +2118,37 @@
                         {
                             level: "Grammar",
                             order: 1,
-                            title: "Present Simple vs Present Continuous",
-                            videoUrl: "https://www.youtube.com/watch?v=Hn36eYjQNnY",
-                            description: "Ushbu darsda Present Simple va Present Continuous zamonlari o'rtasidagi asosiy farqlarni ko'rib chiqamiz."
+                            title: "Ingliz tilida zamonlarni o'rganishni oson usuli",
+                            videoUrl: "https://www.youtube.com/embed/H9zjZeJ4f_w",
+                            description: "Zamonlarni tez va oson o'rganish uchun English Focus maxsus darsi."
                         },
                         {
-                            level: "Vocabulary",
-                            order: 1,
-                            title: "Essential IELTS Vocabulary - Topic: Education",
-                            videoUrl: "https://www.youtube.com/watch?v=S386O9j6Zbg",
-                            description: "Ta'lim mavzusiga oid IELTS imtihonida yuqori ball olish uchun kerakli so'zlar va iboralar."
+                            level: "Grammar",
+                            order: 2,
+                            title: "Present Simple Zamoni",
+                            videoUrl: "https://www.youtube.com/embed/iNU-Qra30Fs",
+                            description: "Hozirgi oddiy zamon qoidalari va ishlatilish o'rinlari."
                         },
                         {
-                            level: "IELTS Prep",
-                            order: 1,
-                            title: "IELTS Speaking Part 1 Tips and Tricks",
-                            videoUrl: "https://www.youtube.com/watch?v=Gj9qU2s9p_k",
-                            description: "Speaking bo'limining birinchi qismida qanday javob berish kerakligi haqida maslahatlar."
+                            level: "Grammar",
+                            order: 3,
+                            title: "Present Continuous Zamoni",
+                            videoUrl: "https://www.youtube.com/embed/EpjMXY04GJU",
+                            description: "Hozirgi davomiy zamonni English Focus bilan o'rganing."
+                        },
+                        {
+                            level: "Grammar",
+                            order: 4,
+                            title: "Past Simple Zamoni",
+                            videoUrl: "https://www.youtube.com/embed/T7g8r8Jxa3w",
+                            description: "O'tgan zamon haqida batafsil ma'lumot va misollar."
+                        },
+                        {
+                            level: "Grammar",
+                            order: 5,
+                            title: "Present Perfect Zamoni",
+                            videoUrl: "https://www.youtube.com/embed/8A-IouiJJ-g",
+                            description: "Present Perfect qachon va qanday ishlatilishi haqida."
                         }
                     ];
                     for (let v of initialVideos) {
@@ -2243,10 +2257,12 @@
             }
             let html = '';
             list.forEach(student => {
-                const date = student.registered_at ? new Date(student.registered_at).toLocaleDateString() : 'Noma\'lum';
+                const rawDate = student.registered_at || student.joined_at;
+                const date = rawDate ? new Date(rawDate).toLocaleDateString() : 'Noma\'lum';
+                const studentName = student.full_name || student.name || 'Noma\'lum';
                 html += `
                     <tr>
-                        <td><strong>${student.name || 'Noma\'lum'}</strong></td>
+                        <td><strong>${studentName}</strong></td>
                         <td>${student.phone || 'Kiritilmagan'}</td>
                         <td><span class="badge badge-primary">${student.level || 'Beginner'}</span></td>
                         <td><span class="badge badge-success">${student.xp || 0} XP</span></td>

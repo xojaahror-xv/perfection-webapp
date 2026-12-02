@@ -11,7 +11,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <!-- Custom CSS -->
-    <link rel="stylesheet" href="style.css?v=3">
+    <link rel="stylesheet" href="style.css?v=4">
     <!-- Telegram Web App SDK -->
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
@@ -163,10 +163,10 @@
                 
                 <!-- Category Filter Chips -->
                 <div class="filter-chips-container" style="display: flex; gap: 8px; overflow-x: auto; padding: 4px 0 16px; scrollbar-width: none;">
-                    <button class="filter-chip active" id="chip-all" onclick="filterVideoLessons('all')">All</button>
-                    <button class="filter-chip" id="chip-grammar" onclick="filterVideoLessons('Grammar')">Grammar</button>
-                    <button class="filter-chip" id="chip-vocabulary" onclick="filterVideoLessons('Vocabulary')">Vocabulary</button>
-                    <button class="filter-chip" id="chip-ielts" onclick="filterVideoLessons('IELTS Prep')">IELTS Prep</button>
+                    <button class="filter-chip active" id="chip-all" data-cat="all" onclick="filterVideoLessons('all')">All</button>
+                    <button class="filter-chip" id="chip-grammar" data-cat="Grammar" onclick="filterVideoLessons('Grammar')">Grammar</button>
+                    <button class="filter-chip" id="chip-vocabulary" data-cat="Vocabulary" onclick="filterVideoLessons('Vocabulary')">Vocabulary</button>
+                    <button class="filter-chip" id="chip-ielts" data-cat="IELTS Prep" onclick="filterVideoLessons('IELTS Prep')">IELTS Prep</button>
                 </div>
 
                 <!-- Video Player Container (Hidden by default, secure overlays) -->
@@ -176,11 +176,12 @@
                         <button onclick="closeVideoPlayer()" style="background: transparent; border: none; color: var(--text-muted); cursor: pointer; display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; font-size: 18px; transition: all 0.2s;"><i class="ph ph-x"></i></button>
                     </div>
                     
-                    <!-- Secure Wrapper to block context menu and easy copying -->
+                    <!-- Secure Wrapper to block top YouTube links/share while keeping center play button clickable -->
                     <div id="secure-video-wrapper" style="position: relative; width: 100%; padding-bottom: 56.25%; height: 0; overflow: hidden; border-radius: 8px; background-color: #000;" oncontextmenu="return false;">
-                        <iframe id="video-player-iframe" src="" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: none;" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
-                        <!-- Overlay transparent div to prevent direct interaction with top portion (YouTube links, share button) -->
-                        <div id="secure-player-overlay" style="position: absolute; top: 0; left: 0; width: 100%; height: calc(100% - 50px); pointer-events: auto; background: transparent; z-index: 10;"></div>
+                        <iframe id="video-player-iframe" src="" referrerpolicy="strict-origin-when-cross-origin" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: none;" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+                        <!-- Overlay transparent divs over top title/share bar and bottom-right YouTube logo only -->
+                        <div id="secure-player-overlay" style="position: absolute; top: 0; left: 0; width: 100%; height: 54px; pointer-events: auto; background: transparent; z-index: 10;"></div>
+                        <div style="position: absolute; bottom: 0; right: 42px; width: 95px; height: 42px; pointer-events: auto; background: transparent; z-index: 10;"></div>
                     </div>
                     <p id="current-playing-desc" style="margin: 8px 0 0; font-size: 12px; color: var(--text-muted); line-height: 1.5;"></p>
                     
@@ -530,14 +531,14 @@
 
                 <h4 style="margin: 20px 20px 10px; color: var(--text-muted); font-size: 14px; text-transform: uppercase; letter-spacing: 1px;">Support</h4>
                 <div class="profile-menu">
-                    <div class="menu-item">
+                    <div class="menu-item" onclick="showHelpInfo()" style="cursor:pointer;">
                         <div class="menu-item-left">
                             <div class="menu-icon" style="background:#64748b; color:white;"><i class="ph ph-question"></i></div>
                             <span>Help & FAQ</span>
                         </div>
                         <i class="ph ph-caret-right"></i>
                     </div>
-                    <div class="menu-item">
+                    <div class="menu-item" onclick="showPrivacyInfo()" style="cursor:pointer;">
                         <div class="menu-item-left">
                             <div class="menu-icon" style="background:#64748b; color:white;"><i class="ph ph-shield-check"></i></div>
                             <span>Privacy Policy</span>
@@ -649,10 +650,10 @@
             </div>
             
             <div style="display: flex; flex-direction: column; gap: 12px;">
-                <button onclick="processMockPayment('Click')" style="display: flex; align-items: center; justify-content: center; gap: 10px; background: #00AEEF; color: #fff; border: none; border-radius: 12px; padding: 15px; font-weight: 700; font-size: 16px; cursor: pointer; transition: transform 0.2s;">
+                <button onclick="processMockPayment('Click', this)" style="display: flex; align-items: center; justify-content: center; gap: 10px; background: #00AEEF; color: #fff; border: none; border-radius: 12px; padding: 15px; font-weight: 700; font-size: 16px; cursor: pointer; transition: transform 0.2s;">
                     Pay with CLICK
                 </button>
-                <button onclick="processMockPayment('Payme')" style="display: flex; align-items: center; justify-content: center; gap: 10px; background: #33CCCC; color: #fff; border: none; border-radius: 12px; padding: 15px; font-weight: 700; font-size: 16px; cursor: pointer; transition: transform 0.2s;">
+                <button onclick="processMockPayment('Payme', this)" style="display: flex; align-items: center; justify-content: center; gap: 10px; background: #33CCCC; color: #fff; border: none; border-radius: 12px; padding: 15px; font-weight: 700; font-size: 16px; cursor: pointer; transition: transform 0.2s;">
                     Pay with PAYME
                 </button>
             </div>
@@ -660,7 +661,7 @@
     </div>
 
     <!-- Edit Profile Modal -->
-    <div id="edit-profile-modal" class="premium-overlay" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.6); z-index: 1000; align-items: center; justify-content: center;">
+    <div id="edit-profile-modal" class="premium-overlay" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.6); z-index: 9999; align-items: center; justify-content: center;">
         <div class="premium-modal" style="text-align: center; max-width: 90%; width: 350px; background: var(--bg-card); padding: 20px; border-radius: 20px;">
             <h2 style="margin-bottom: 20px; font-weight: 700;">Edit Profile</h2>
             
@@ -717,6 +718,6 @@
         window.firebaseDeleteDoc = deleteDoc;
     </script>
     <script src="tests.js"></script>
-    <script src="app.js?v=14"></script>
+    <script src="app.js?v=15"></script>
 </body>
 </html>

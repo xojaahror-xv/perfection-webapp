@@ -108,27 +108,48 @@ document.addEventListener('DOMContentLoaded', () => {
     let userXP = parseInt(localStorage.getItem('user_xp') || '0');
 
 // Gamification API (Firebase)
+function getLocalDateStr(dateObj = new Date()) {
+    return dateObj.getFullYear() + '-' + String(dateObj.getMonth() + 1).padStart(2, '0') + '-' + String(dateObj.getDate()).padStart(2, '0');
+}
+
+function parseLocalDate(dateStr) {
+    const parts = (dateStr || '').split('-').map(Number);
+    if (parts.length !== 3 || parts.some(isNaN)) return null;
+    return new Date(parts[0], parts[1] - 1, parts[2]);
+}
+
 window.addXP = async function(points, reason) {
+    const pts = parseInt(points, 10) || 0;
+    if (pts <= 0) return;
+
+    // Always update local cache immediately so UI stays responsive
+    const cachedXP = (parseInt(localStorage.getItem('user_xp') || '0', 10) || 0) + pts;
+    localStorage.setItem('user_xp', String(cachedXP));
+    const xpEl = document.getElementById('profile-stat-xp');
+    if (xpEl) xpEl.innerText = cachedXP + ' xp';
+
     const userId = localStorage.getItem('firebase_user_id');
-    if (!userId || !window.firebaseDB || !window.firebaseUpdateDoc || !window.firebaseDoc) return;
-    
+    if (!userId || !window.firebaseDB || !window.firebaseGetDoc || !window.firebaseDoc) return;
+
     try {
         const userRef = window.firebaseDoc(window.firebaseDB, "users", userId);
         const docSnap = await window.firebaseGetDoc(userRef);
         if (docSnap.exists()) {
             const currentXP = docSnap.data().xp || 0;
-            const newXP = currentXP + points;
-            await window.firebaseUpdateDoc(userRef, { xp: newXP });
-            
-            // Show a mini notification to user
-            if (window.Telegram && window.Telegram.WebApp) {
+            const newXP = currentXP + pts;
+            if (window.firebaseUpdateDoc) {
+                await window.firebaseUpdateDoc(userRef, { xp: newXP });
+            } else if (window.firebaseSetDoc) {
+                await window.firebaseSetDoc(userRef, { xp: newXP }, { merge: true });
+            }
+
+            localStorage.setItem('user_xp', String(newXP));
+            if (xpEl) xpEl.innerText = newXP + ' xp';
+
+            if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
                 window.Telegram.WebApp.HapticFeedback.notificationOccurred("success");
             }
-            console.log(`+${points} XP added! Reason: ${reason}. Total: ${newXP}`);
-            
-            // Update UI if on profile
-            const profilePoints = document.getElementById('profile-points');
-            if (profilePoints) profilePoints.innerText = newXP;
+            console.log(`+${pts} XP added! Reason: ${reason}. Total: ${newXP}`);
         }
     } catch (e) {
         console.error("Failed to add XP:", e);
@@ -138,49 +159,46 @@ window.addXP = async function(points, reason) {
 // Gamification: Streak System
 window.checkAndUpdateStreak = async function() {
     const userId = localStorage.getItem('firebase_user_id');
-    if (!userId || !window.firebaseDB) return;
-    
+    if (!userId || !window.firebaseDB || !window.firebaseGetDoc || !window.firebaseDoc) return;
+
     try {
         const userRef = window.firebaseDoc(window.firebaseDB, "users", userId);
         const docSnap = await window.firebaseGetDoc(userRef);
-        
+
         if (docSnap.exists()) {
             const data = docSnap.data();
             let streak = data.streak || 0;
-            let lastLoginStr = data.last_login_date; // YYYY-MM-DD
-            let loginHistory = data.login_history || []; // Array of YYYY-MM-DD
-            
-            const todayDate = new Date();
-            // Local timezone date string
-            const todayStr = todayDate.getFullYear() + '-' + String(todayDate.getMonth() + 1).padStart(2, '0') + '-' + String(todayDate.getDate()).padStart(2, '0');
-            
+            const lastLoginStr = data.last_login_date; // YYYY-MM-DD
+            let loginHistory = Array.isArray(data.login_history) ? [...data.login_history] : [];
+
+            const now = new Date();
+            const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+            const todayStr = getLocalDateStr(todayMidnight);
+
             let isNewDay = false;
 
             if (!lastLoginStr) {
-                // First time ever
                 streak = 1;
                 loginHistory = [todayStr];
                 isNewDay = true;
             } else if (lastLoginStr !== todayStr) {
-                // Parse dates to compare days difference
-                const lastDate = new Date(lastLoginStr);
-                const diffTime = Math.abs(todayDate.setHours(0,0,0,0) - lastDate.setHours(0,0,0,0));
-                const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)); 
-                
+                const lastDate = parseLocalDate(lastLoginStr);
+                const diffDays = lastDate
+                    ? Math.round((todayMidnight.getTime() - lastDate.getTime()) / (1000 * 60 * 60 * 24))
+                    : 2;
+
                 if (diffDays === 1) {
-                    // Logged in exactly the next day -> increment
                     streak += 1;
-                } else if (diffDays > 1) {
-                    // Missed a day -> reset to 1
+                } else {
                     streak = 1;
                 }
-                
+
                 if (!loginHistory.includes(todayStr)) {
                     loginHistory.push(todayStr);
                 }
                 isNewDay = true;
             }
-            
+
             // If it's a legacy user with no history but has streak
             if (loginHistory.length === 0 && lastLoginStr) {
                 loginHistory.push(lastLoginStr);
@@ -188,27 +206,24 @@ window.checkAndUpdateStreak = async function() {
                 isNewDay = true;
             }
 
-            // Only update Firebase if it's a new day or history needs initializing
-            if (isNewDay) {
-                await window.firebaseUpdateDoc(userRef, { 
-                    streak: streak, 
+            if (isNewDay && window.firebaseUpdateDoc) {
+                await window.firebaseUpdateDoc(userRef, {
+                    streak: streak,
                     last_login_date: todayStr,
                     login_history: loginHistory
                 });
             }
-            
+
+            const profileStreakEl = document.getElementById('profile-stat-streak');
+            if (profileStreakEl) profileStreakEl.innerText = streak;
+
             // Update the UI Header Badge
             const streakBadge = document.querySelector('.streak-badge span');
             if (streakBadge) {
                 streakBadge.innerText = streak;
-                // If streak is 0 or 1, maybe grey out the fire?
                 const fireIcon = document.querySelector('.streak-badge i');
                 if (fireIcon) {
-                    if (streak === 0) {
-                        fireIcon.style.color = '#9ca3af'; // gray
-                    } else {
-                        fireIcon.style.color = '#f97316'; // orange flame
-                    }
+                    fireIcon.style.color = streak === 0 ? '#9ca3af' : '#f97316';
                 }
             }
 
@@ -258,7 +273,7 @@ window.renderStreakCalendar = function(loginHistory) {
         html += `<div class="calendar-day empty"></div>`;
     }
 
-    const todayStr = new Date().toISOString().split('T')[0]; // simple compare
+    const todayStr = getLocalDateStr(date);
 
     for (let day = 1; day <= daysInMonth; day++) {
         const currentDayStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
@@ -317,7 +332,7 @@ window.syncUserData = async function() {
             if (window.filterVideoLessons) {
                 const activeChip = document.querySelector('.filter-chip.active');
                 if (activeChip) {
-                    const cat = activeChip.innerText.toLowerCase() === 'all' ? 'all' : activeChip.innerText;
+                    const cat = activeChip.dataset.cat || 'all';
                     window.filterVideoLessons(cat);
                 }
             }
@@ -372,47 +387,79 @@ window.syncUserData = async function() {
 
         // Premium Badge Logic
         const isPremium = localStorage.getItem('is_premium') === 'true';
-        const roleText = "Student " + (userLevel ? `• ${userLevel}` : "");
+        const roleText = "Student" + (currentUserLevel ? ` • ${currentUserLevel}` : "");
         const profileRole = document.querySelector('.profile-role');
-        
+        const buyBtn = document.getElementById('btn-buy-premium');
+
         if (profileRole) {
             if (isPremium) {
                 profileRole.innerHTML = `👑 <span style="color:#FFD700; font-weight:800;">PREMIUM</span> • ${roleText}`;
-                const buyBtn = document.getElementById('btn-buy-premium');
-                if (buyBtn) buyBtn.style.display = 'none'; // Hide button if already premium
+                if (buyBtn) buyBtn.style.display = 'none';
             } else {
                 profileRole.innerText = roleText;
+                if (buyBtn) buyBtn.style.display = 'block';
             }
         }
 
         // Fetch Real XP from Firebase
+        const cachedXP = parseInt(localStorage.getItem('user_xp') || '0', 10) || 0;
+        const xpEl = document.getElementById('profile-stat-xp');
+        if (xpEl) xpEl.textContent = cachedXP + ' xp';
+
         const userId = localStorage.getItem('firebase_user_id');
         if (userId && window.firebaseDB && window.firebaseGetDoc && window.firebaseDoc) {
             window.firebaseGetDoc(window.firebaseDoc(window.firebaseDB, "users", userId)).then(docSnap => {
                 if (docSnap.exists()) {
                     const realXP = docSnap.data().xp || 0;
-                    document.querySelectorAll('.stat-value').forEach(el => {
-                        if (el.nextElementSibling && el.nextElementSibling.textContent.includes('Total XP')) {
-                            el.textContent = realXP;
-                        }
-                    });
+                    localStorage.setItem('user_xp', String(realXP));
+                    if (xpEl) xpEl.textContent = realXP + ' xp';
                 }
-            });
-        } else {
-            document.querySelectorAll('.stat-value').forEach(el => {
-                if (el.nextElementSibling && el.nextElementSibling.textContent.includes('Total XP')) {
-                    el.textContent = userXP;
-                }
-            });
+            }).catch(() => {});
         }
 
         document.querySelectorAll('.lb-score').forEach(el => {
             if (el.previousElementSibling && el.previousElementSibling.textContent.includes('You')) {
-                el.textContent = userXP + ' xp';
+                el.textContent = cachedXP + ' xp';
             }
         });
     }
     window.updateUserUI = updateUserUI;
+
+    // Header menu & bell buttons + Resources search
+    const menuBtn = document.getElementById('menu-btn');
+    if (menuBtn) {
+        menuBtn.style.cursor = 'pointer';
+        menuBtn.addEventListener('click', () => {
+            if (localStorage.getItem('registered') === 'true') {
+                switchTab('profile');
+            }
+        });
+    }
+
+    const bellBtn = document.querySelector('.header-right .ph-bell');
+    if (bellBtn) {
+        bellBtn.style.cursor = 'pointer';
+        bellBtn.addEventListener('click', () => {
+            const streak = document.querySelector('.streak-badge span')?.innerText || '0';
+            const msg = `🔥 Kundalik seriyangiz: ${streak} kun! Har kuni kamida 1 ta dars yoki test bajarib XP yig'ing.`;
+            if (window.Telegram?.WebApp?.showAlert) {
+                window.Telegram.WebApp.showAlert(msg);
+            } else {
+                alert(msg);
+            }
+        });
+    }
+
+    const resourceSearchInput = document.querySelector('#resources-section .search-input');
+    if (resourceSearchInput) {
+        resourceSearchInput.addEventListener('input', (e) => {
+            const q = e.target.value.trim().toLowerCase();
+            document.querySelectorAll('#resources-section .resource-card').forEach(card => {
+                const text = card.innerText.toLowerCase();
+                card.style.display = (!q || text.includes(q)) ? '' : 'none';
+            });
+        });
+    }
 
     // Check Login & Daily XP
     if (localStorage.getItem('registered') === 'true') {
@@ -450,45 +497,54 @@ window.syncUserData = async function() {
     // Registration Form Submit
     const regMainForm = document.getElementById('reg-main-form');
     if (regMainForm) {
-        regMainForm.addEventListener('submit', (e) => {
+        regMainForm.addEventListener('submit', async (e) => {
             e.preventDefault();
             try {
-                const name = document.getElementById('reg-name').value;
-                const phone = document.getElementById('reg-phone').value;
+                const name = document.getElementById('reg-name').value.trim();
+                const phone = document.getElementById('reg-phone').value.trim();
                 const level = document.getElementById('reg-level').value;
+                const todayStr = getLocalDateStr();
 
                 localStorage.setItem('registered', 'true');
                 localStorage.setItem('user_name', name);
                 localStorage.setItem('user_phone', phone);
                 localStorage.setItem('user_level', level);
+                localStorage.setItem('user_xp', '50');
                 localStorage.setItem('last_login', new Date().toDateString());
 
                 const appContainer = document.querySelector('.app-container');
                 if (appContainer) {
                     appContainer.classList.remove('not-registered');
                 }
-                
-                // Also save to Firebase if available
-                if (window.Telegram && window.Telegram.WebApp && window.firebaseDB && window.firebaseSetDoc) {
+
+                // Determine user ID (Telegram ID or persistent browser fallback)
+                const tUser = window.Telegram?.WebApp?.initDataUnsafe?.user;
+                let uid = tUser?.id ? String(tUser.id) : localStorage.getItem('firebase_user_id');
+                if (!uid) {
+                    uid = 'web_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+                }
+                localStorage.setItem('firebase_user_id', uid);
+
+                // Save to Firebase if available
+                if (window.firebaseDB && window.firebaseSetDoc && window.firebaseDoc) {
                     try {
-                        const tUser = window.Telegram.WebApp.initDataUnsafe?.user;
-                        if (tUser && tUser.id) {
-                            const uid = String(tUser.id);
-                            localStorage.setItem('firebase_user_id', uid);
-                            const userRef = window.firebaseDoc(window.firebaseDB, "users", uid);
-                            window.firebaseSetDoc(userRef, {
-                                id: uid,
-                                name: name,
-                                full_name: name,
-                                phone: phone,
-                                level: level,
-                                username: tUser.username || '',
-                                xp: 50,
-                                avatar: `https://ui-avatars.com/api/?name=${encodeURIComponent(name)}&background=random&color=fff`,
-                                completed_lessons: [],
-                                joined_at: new Date().toISOString()
-                            }, { merge: true });
-                        }
+                        const userRef = window.firebaseDoc(window.firebaseDB, "users", uid);
+                        await window.firebaseSetDoc(userRef, {
+                            id: uid,
+                            name: name,
+                            full_name: name,
+                            phone: phone,
+                            level: level,
+                            username: tUser?.username || '',
+                            xp: 50,
+                            streak: 1,
+                            last_login_date: todayStr,
+                            login_history: [todayStr],
+                            avatar: `https://ui-avatars.com/api/?name=${encodeURIComponent(name)}&background=random&color=fff`,
+                            completed_lessons: [],
+                            registered_at: new Date().toISOString(),
+                            joined_at: new Date().toISOString()
+                        }, { merge: true });
                     } catch(err) {
                         console.error("Firebase save on register failed:", err);
                     }
@@ -497,10 +553,9 @@ window.syncUserData = async function() {
                 userName = name;
                 userPhone = phone;
                 userLevel = level;
-                
-                if (window.addXP) window.addXP(50); // Welcome bonus
-                
+
                 updateUserUI();
+                if (window.syncUserData) window.syncUserData();
                 switchTab('home');
             } catch (error) {
                 alert("Xatolik (Submit): " + error.message);
@@ -766,9 +821,6 @@ window.syncUserData = async function() {
         });
     }
 
-    // Populate Dictionaries
-    populateDictionaries();
-
     // Render Reading and Listening UI
     window.renderPracticeLevels = function(type) {
         const container = document.getElementById(`${type}-content-container`);
@@ -925,10 +977,12 @@ window.syncUserData = async function() {
                 </div>
             `;
         } else if (type === 'listening') {
+            const rawYt = String(testData.youtube_id || '').trim();
+            const listeningYtId = (window.getYouTubeId && window.getYouTubeId(rawYt)) || rawYt;
             html += `
                 <h4 style="margin-bottom:12px;">${testData.title}</h4>
                 <div class="audio-player-card glass-card" style="padding:0; overflow:hidden; display:block;">
-                    <iframe width="100%" height="200" src="https://www.youtube.com/embed/${testData.youtube_id}?rel=0&modestbranding=1" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+                    <iframe width="100%" height="200" src="https://www.youtube.com/embed/${listeningYtId}?rel=0&modestbranding=1" referrerpolicy="strict-origin-when-cross-origin" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
                 </div>
             `;
         }
@@ -941,8 +995,9 @@ window.syncUserData = async function() {
                     <h4>${idx + 1}. ${q.q}</h4>
                     <div class="quiz-options">
             `;
-            q.options.forEach(opt => {
-                const optVal = opt.charAt(0);
+            const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+            q.options.forEach((opt, optIdx) => {
+                const optVal = letters[optIdx] || opt.charAt(0).toUpperCase();
                 html += `
                     <label><input type="radio" name="q_${idx}" value="${optVal}"> ${opt}</label>
                 `;
@@ -961,24 +1016,30 @@ window.syncUserData = async function() {
 
     window.submitTest = function(type, level, testNumber, correctAnswers) {
         let correctCount = 0;
+        let answeredCount = 0;
         const container = document.getElementById(type + '-content-container');
-        const radios = container.querySelectorAll('input[type="radio"]:checked');
-        radios.forEach((radio, index) => {
-            if (radio.value === correctAnswers[index]) {
-                correctCount++;
+        if (!container) return;
+
+        correctAnswers.forEach((expectedAns, index) => {
+            const selected = container.querySelector(`input[name="q_${index}"]:checked`);
+            if (selected) {
+                answeredCount++;
+                if (selected.value === expectedAns) {
+                    correctCount++;
+                }
             }
         });
-        
-        if (radios.length < correctAnswers.length) {
+
+        if (answeredCount < correctAnswers.length) {
             alert("Please answer all questions.");
             return;
         }
 
         const xpEarned = correctCount * 2;
-        addXP(xpEarned);
+        addXP(xpEarned, `${type} test ${level} #${testNumber}`);
         localStorage.setItem(`${type}_${level}_${testNumber}`, 'true');
-        
-        alert(`You got ${correctCount} correct! You earned +${xpEarned} XP.`);
+
+        alert(`You got ${correctCount} / ${correctAnswers.length} correct! You earned +${xpEarned} XP.`);
         renderPracticeTests(type, level);
     };
 
@@ -998,8 +1059,10 @@ window.syncUserData = async function() {
     let selectedSpeakingPart = '';
 
     function getBackendUrl(endpoint) {
+        const customBase = (localStorage.getItem('api_base_url') || window.API_BASE_URL || '').trim().replace(/\/+$/, '');
+        if (customBase) return `${customBase}${endpoint}`;
         const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-        const base = isLocal ? 'http://localhost:8001' : window.location.origin;
+        const base = isLocal ? 'http://localhost:8001' : 'https://perfection-webapp.onrender.com';
         return `${base}${endpoint}`;
     }
 
@@ -1830,7 +1893,7 @@ window.uploadAvatar = function(event) {
         const reader = new FileReader();
         reader.onload = function(e) {
             const img = new Image();
-            img.onload = function() {
+            img.onload = async function() {
                 const canvas = document.createElement('canvas');
                 const ctx = canvas.getContext('2d');
                 canvas.width = 150;
@@ -1839,11 +1902,18 @@ window.uploadAvatar = function(event) {
                 const x = (canvas.width / scale - img.width) / 2;
                 const y = (canvas.height / scale - img.height) / 2;
                 ctx.drawImage(img, x, y, img.width, img.height, 0, 0, img.width * scale, img.height * scale);
-                
+
                 const base64Str = canvas.toDataURL('image/jpeg', 0.8);
                 try {
                     localStorage.setItem('user_avatar', base64Str);
-                    document.querySelector('.profile-avatar img').src = base64Str;
+                    const avatarImg = document.querySelector('.profile-avatar img');
+                    if (avatarImg) avatarImg.src = base64Str;
+
+                    const userId = localStorage.getItem('firebase_user_id');
+                    if (userId && window.firebaseDB && window.firebaseSetDoc) {
+                        const userRef = window.firebaseDoc(window.firebaseDB, "users", userId);
+                        await window.firebaseSetDoc(userRef, { avatar: base64Str }, { merge: true });
+                    }
                     alert("Profil rasmi o'zgartirildi!");
                 } catch (err) {
                     alert("Rasm hajmi juda katta! Iltimos, kichikroq hajmdagi rasm tanlang.");
@@ -1852,6 +1922,24 @@ window.uploadAvatar = function(event) {
             img.src = e.target.result;
         };
         reader.readAsDataURL(file);
+    }
+};
+
+window.showHelpInfo = function() {
+    const msg = "❓ Yordam: Barcha video darslar, testlar va AI Writing/Speaking mashqlaridan foydalanish uchun bo'limlarni tanlang. Savollar uchun: @perfection_admin";
+    if (window.Telegram?.WebApp?.showAlert) {
+        window.Telegram.WebApp.showAlert(msg);
+    } else {
+        alert(msg);
+    }
+};
+
+window.showPrivacyInfo = function() {
+    const msg = "🔒 Maxfiylik siyosati: Sizning ismingiz, telefoningiz va o'quv natijalaringiz faqat Perfection English School o'quv platformasida reyting va progressni saqlash uchun ishlatiladi.";
+    if (window.Telegram?.WebApp?.showAlert) {
+        window.Telegram.WebApp.showAlert(msg);
+    } else {
+        alert(msg);
     }
 };
 
@@ -1978,8 +2066,14 @@ window.loadVideoLessons = async function() {
 window.openEditProfileModal = function() {
     const modal = document.getElementById('edit-profile-modal');
     const nameInput = document.getElementById('edit-profile-name');
+    const preview = document.getElementById('edit-profile-avatar-preview');
     if (modal && nameInput) {
         nameInput.value = localStorage.getItem('user_name') || '';
+        if (preview) {
+            const currentAvatar = localStorage.getItem('user_avatar');
+            if (currentAvatar) preview.src = currentAvatar;
+            preview.removeAttribute('data-new-avatar');
+        }
         modal.style.display = 'flex';
     }
 };
@@ -1994,12 +2088,25 @@ window.previewEditAvatar = function(event) {
     if (file) {
         const reader = new FileReader();
         reader.onload = function(e) {
-            const base64Str = e.target.result;
-            const preview = document.getElementById('edit-profile-avatar-preview');
-            if (preview) {
-                preview.src = base64Str;
-                preview.setAttribute('data-new-avatar', base64Str);
-            }
+            const img = new Image();
+            img.onload = function() {
+                const canvas = document.createElement('canvas');
+                const ctx = canvas.getContext('2d');
+                canvas.width = 150;
+                canvas.height = 150;
+                const scale = Math.max(canvas.width / img.width, canvas.height / img.height);
+                const x = (canvas.width / scale - img.width) / 2;
+                const y = (canvas.height / scale - img.height) / 2;
+                ctx.drawImage(img, x, y, img.width, img.height, 0, 0, img.width * scale, img.height * scale);
+
+                const compressedBase64 = canvas.toDataURL('image/jpeg', 0.8);
+                const preview = document.getElementById('edit-profile-avatar-preview');
+                if (preview) {
+                    preview.src = compressedBase64;
+                    preview.setAttribute('data-new-avatar', compressedBase64);
+                }
+            };
+            img.src = e.target.result;
         };
         reader.readAsDataURL(file);
     }
@@ -2020,7 +2127,7 @@ window.saveProfileChanges = async function() {
     if (btn) btn.innerHTML = '<i class="ph ph-spinner ph-spin"></i> Saving...';
 
     try {
-        let updates = { name: nameInput };
+        let updates = { name: nameInput, full_name: nameInput };
         localStorage.setItem('user_name', nameInput);
         
         if (newAvatar) {
@@ -2028,7 +2135,7 @@ window.saveProfileChanges = async function() {
             localStorage.setItem('user_avatar', newAvatar);
         }
 
-        if (userId && window.firebaseDB) {
+        if (userId && window.firebaseDB && window.firebaseSetDoc) {
             const userRef = window.firebaseDoc(window.firebaseDB, "users", userId);
             await window.firebaseSetDoc(userRef, updates, { merge: true });
         }
@@ -2242,22 +2349,19 @@ function renderVideoGrid(videos) {
 
     grid.innerHTML = videos.map(video => {
         const ytId = getYouTubeId(video.videoUrl);
-        const thumbnail = ytId 
+        const thumbnail = ytId
             ? `https://img.youtube.com/vi/${ytId}/mqdefault.jpg`
-            : 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=500&auto=format&fit=crop&q=60';
+            : (video.thumbnail || 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=500&auto=format&fit=crop&q=60');
 
-        // Escaping helper
-        const titleSafe = video.title ? video.title.replace(/'/g, "\\'") : '';
-        const descSafe = video.description ? video.description.replace(/'/g, "\\'").replace(/\n/g, ' ') : '';
-        const urlSafe = video.videoUrl ? video.videoUrl.replace(/'/g, "\\'") : '';
-        const videoIdSafe = video.id ? video.id.replace(/'/g, "\\'") : '';
+        const safeAttrId = String(video.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+        const safeAlt = (video.title || '').replace(/"/g, '&quot;');
         const isCompleted = window.userCompletedLessons && window.userCompletedLessons.includes(video.id);
 
         return `
-            <div class="video-card glass-card" onclick="playVideo('${videoIdSafe}', '${titleSafe}', '${urlSafe}', '${descSafe}')" style="position:relative;">
+            <div class="video-card glass-card" onclick="playVideoById('${safeAttrId}')" style="position:relative;">
                 ${isCompleted ? '<div style="position:absolute; top:-10px; right:-10px; background:var(--success-color); color:white; border-radius:50%; width:30px; height:30px; display:flex; align-items:center; justify-content:center; z-index:10; font-size:18px; box-shadow:0 2px 10px rgba(0,0,0,0.2);"><i class="ph-bold ph-check"></i></div>' : ''}
                 <div class="video-thumbnail-container">
-                    <img src="${thumbnail}" class="video-thumbnail-img" alt="${video.title}">
+                    <img src="${thumbnail}" class="video-thumbnail-img" alt="${safeAlt}">
                     <div class="video-play-overlay">
                         <div class="video-play-icon-btn">
                             <i class="ph-fill ph-play"></i>
@@ -2274,6 +2378,12 @@ function renderVideoGrid(videos) {
     }).join('');
 }
 
+window.playVideoById = function(safeAttrId) {
+    const video = allVideoLessons.find(v => String(v.id || '').replace(/[^a-zA-Z0-9_-]/g, '') === safeAttrId);
+    if (!video) return;
+    window.playVideo(video.id, video.title || 'Dars videosi', video.videoUrl || '', video.description || '');
+};
+
 window.playVideo = function(videoId, title, url, description) {
     window.currentVideoId = videoId;
     const playerContainer = document.getElementById('video-player-container');
@@ -2286,7 +2396,7 @@ window.playVideo = function(videoId, title, url, description) {
     const ytId = getYouTubeId(url);
     let embedUrl = '';
     if (ytId) {
-        embedUrl = `https://www.youtube.com/embed/${ytId}?rel=0&modestbranding=1&controls=1&disablekb=1&showinfo=0&iv_load_policy=3&autoplay=1`;
+        embedUrl = `https://www.youtube.com/embed/${ytId}?rel=0&modestbranding=1&controls=1&disablekb=1&showinfo=0&iv_load_policy=3&autoplay=1&enablejsapi=1`;
     } else {
         embedUrl = url;
     }
@@ -2360,7 +2470,7 @@ window.submitVideoMCQ = async function(btn, isCorrect) {
             }
             if (window.filterVideoLessons) {
                 const activeChip = document.querySelector('.filter-chip.active');
-                const cat = activeChip ? (activeChip.innerText.toLowerCase() === 'all' ? 'all' : activeChip.innerText) : 'all';
+                const cat = activeChip ? (activeChip.dataset.cat || 'all') : 'all';
                 window.filterVideoLessons(cat);
             }
             const lsEl = document.getElementById('profile-stat-lessons');
@@ -2390,11 +2500,15 @@ window.closePaymentModal = function() {
     if (modal) modal.style.display = 'none';
 };
 
-window.processMockPayment = async function(method) {
+window.processMockPayment = async function(method, btnEl) {
     const userId = localStorage.getItem('firebase_user_id');
-    const btnText = event.target.innerText;
-    event.target.innerText = "Processing...";
-    event.target.style.opacity = "0.7";
+    const targetBtn = btnEl || (typeof event !== 'undefined' ? event.target : null);
+    const btnText = targetBtn ? targetBtn.innerText : '';
+    if (targetBtn) {
+        targetBtn.innerText = "Processing...";
+        targetBtn.style.opacity = "0.7";
+        targetBtn.disabled = true;
+    }
     
     // Simulate API delay
     await new Promise(r => setTimeout(r, 1500));
@@ -2426,8 +2540,11 @@ window.processMockPayment = async function(method) {
         updateUserUI();
     }
     
-    event.target.innerText = btnText;
-    event.target.style.opacity = "1";
+    if (targetBtn) {
+        targetBtn.innerText = btnText;
+        targetBtn.style.opacity = "1";
+        targetBtn.disabled = false;
+    }
 };
 
 // --- AVATAR SELECTION ---
