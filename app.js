@@ -107,7 +107,56 @@ document.addEventListener('DOMContentLoaded', () => {
     // User Data & XP System
     let userXP = parseInt(localStorage.getItem('user_xp') || '0');
 
-// Gamification API (Firebase)
+// Backend API helper (Firebase o'rniga FastAPI + PostgreSQL/SQLite)
+window.getBackendUrl = function(endpoint) {
+    const customBase = (localStorage.getItem('api_base_url') || window.API_BASE_URL || '').trim().replace(/\/+$/, '');
+    if (customBase) return `${customBase}${endpoint}`;
+    const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+    const base = isLocal ? 'http://localhost:8001' : 'https://perfection-webapp.onrender.com';
+    return `${base}${endpoint}`;
+};
+
+window.apiRequest = async function(endpoint, options = {}) {
+    const url = window.getBackendUrl(endpoint);
+    const res = await fetch(url, options);
+    if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        const err = new Error(`HTTP ${res.status}: ${errText || res.statusText}`);
+        err.status = res.status;
+        throw err;
+    }
+    return res.json();
+};
+
+window.ensureBackendUser = async function() {
+    let userId = localStorage.getItem('firebase_user_id');
+    if (!userId) {
+        const tUser = window.Telegram?.WebApp?.initDataUnsafe?.user;
+        userId = tUser?.id ? String(tUser.id) : ('web_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8));
+        localStorage.setItem('firebase_user_id', userId);
+    }
+    const name = localStorage.getItem('user_name') || 'Student';
+    const phone = localStorage.getItem('user_phone') || '';
+    const level = localStorage.getItem('user_level') || 'Beginner';
+    const avatar = localStorage.getItem('user_avatar') || `https://ui-avatars.com/api/?name=${encodeURIComponent(name)}&background=random&color=fff`;
+    const tUser = window.Telegram?.WebApp?.initDataUnsafe?.user;
+    return window.apiRequest('/api/users/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            id: userId,
+            name,
+            full_name: name,
+            phone,
+            level,
+            username: tUser?.username || '',
+            avatar,
+            today_str: getLocalDateStr()
+        })
+    });
+};
+
+// Gamification API (Backend)
 function getLocalDateStr(dateObj = new Date()) {
     return dateObj.getFullYear() + '-' + String(dateObj.getMonth() + 1).padStart(2, '0') + '-' + String(dateObj.getDate()).padStart(2, '0');
 }
@@ -122,35 +171,42 @@ window.addXP = async function(points, reason) {
     const pts = parseInt(points, 10) || 0;
     if (pts <= 0) return;
 
-    // Always update local cache immediately so UI stays responsive
     const cachedXP = (parseInt(localStorage.getItem('user_xp') || '0', 10) || 0) + pts;
     localStorage.setItem('user_xp', String(cachedXP));
     const xpEl = document.getElementById('profile-stat-xp');
     if (xpEl) xpEl.innerText = cachedXP + ' xp';
 
     const userId = localStorage.getItem('firebase_user_id');
-    if (!userId || !window.firebaseDB || !window.firebaseGetDoc || !window.firebaseDoc) return;
+    if (!userId) return;
 
     try {
-        const userRef = window.firebaseDoc(window.firebaseDB, "users", userId);
-        const docSnap = await window.firebaseGetDoc(userRef);
-        if (docSnap.exists()) {
-            const currentXP = docSnap.data().xp || 0;
-            const newXP = currentXP + pts;
-            if (window.firebaseUpdateDoc) {
-                await window.firebaseUpdateDoc(userRef, { xp: newXP });
-            } else if (window.firebaseSetDoc) {
-                await window.firebaseSetDoc(userRef, { xp: newXP }, { merge: true });
+        let data;
+        try {
+            data = await window.apiRequest(`/api/users/${encodeURIComponent(userId)}/xp`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ points: pts, reason: reason || '' })
+            });
+        } catch (err) {
+            if (err.status === 404) {
+                await window.ensureBackendUser();
+                data = await window.apiRequest(`/api/users/${encodeURIComponent(userId)}/xp`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ points: pts, reason: reason || '' })
+                });
+            } else {
+                throw err;
             }
-
-            localStorage.setItem('user_xp', String(newXP));
-            if (xpEl) xpEl.innerText = newXP + ' xp';
-
-            if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
-                window.Telegram.WebApp.HapticFeedback.notificationOccurred("success");
-            }
-            console.log(`+${pts} XP added! Reason: ${reason}. Total: ${newXP}`);
         }
+        const newXP = data.xp ?? cachedXP;
+        localStorage.setItem('user_xp', String(newXP));
+        if (xpEl) xpEl.innerText = newXP + ' xp';
+
+        if (window.Telegram?.WebApp?.HapticFeedback) {
+            window.Telegram.WebApp.HapticFeedback.notificationOccurred("success");
+        }
+        console.log(`+${pts} XP added! Reason: ${reason}. Total: ${newXP}`);
     } catch (e) {
         console.error("Failed to add XP:", e);
     }
@@ -159,77 +215,31 @@ window.addXP = async function(points, reason) {
 // Gamification: Streak System
 window.checkAndUpdateStreak = async function() {
     const userId = localStorage.getItem('firebase_user_id');
-    if (!userId || !window.firebaseDB || !window.firebaseGetDoc || !window.firebaseDoc) return;
+    if (!userId) return;
 
     try {
-        const userRef = window.firebaseDoc(window.firebaseDB, "users", userId);
-        const docSnap = await window.firebaseGetDoc(userRef);
+        const data = await window.apiRequest(`/api/users/${encodeURIComponent(userId)}/streak`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ today_str: getLocalDateStr() })
+        });
 
-        if (docSnap.exists()) {
-            const data = docSnap.data();
-            let streak = data.streak || 0;
-            const lastLoginStr = data.last_login_date; // YYYY-MM-DD
-            let loginHistory = Array.isArray(data.login_history) ? [...data.login_history] : [];
+        const streak = data.streak || 0;
+        const loginHistory = Array.isArray(data.login_history) ? data.login_history : [];
 
-            const now = new Date();
-            const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-            const todayStr = getLocalDateStr(todayMidnight);
+        const profileStreakEl = document.getElementById('profile-stat-streak');
+        if (profileStreakEl) profileStreakEl.innerText = streak;
 
-            let isNewDay = false;
-
-            if (!lastLoginStr) {
-                streak = 1;
-                loginHistory = [todayStr];
-                isNewDay = true;
-            } else if (lastLoginStr !== todayStr) {
-                const lastDate = parseLocalDate(lastLoginStr);
-                const diffDays = lastDate
-                    ? Math.round((todayMidnight.getTime() - lastDate.getTime()) / (1000 * 60 * 60 * 24))
-                    : 2;
-
-                if (diffDays === 1) {
-                    streak += 1;
-                } else {
-                    streak = 1;
-                }
-
-                if (!loginHistory.includes(todayStr)) {
-                    loginHistory.push(todayStr);
-                }
-                isNewDay = true;
+        const streakBadge = document.querySelector('.streak-badge span');
+        if (streakBadge) {
+            streakBadge.innerText = streak;
+            const fireIcon = document.querySelector('.streak-badge i');
+            if (fireIcon) {
+                fireIcon.style.color = streak === 0 ? '#9ca3af' : '#f97316';
             }
-
-            // If it's a legacy user with no history but has streak
-            if (loginHistory.length === 0 && lastLoginStr) {
-                loginHistory.push(lastLoginStr);
-                if (lastLoginStr !== todayStr) loginHistory.push(todayStr);
-                isNewDay = true;
-            }
-
-            if (isNewDay && window.firebaseUpdateDoc) {
-                await window.firebaseUpdateDoc(userRef, {
-                    streak: streak,
-                    last_login_date: todayStr,
-                    login_history: loginHistory
-                });
-            }
-
-            const profileStreakEl = document.getElementById('profile-stat-streak');
-            if (profileStreakEl) profileStreakEl.innerText = streak;
-
-            // Update the UI Header Badge
-            const streakBadge = document.querySelector('.streak-badge span');
-            if (streakBadge) {
-                streakBadge.innerText = streak;
-                const fireIcon = document.querySelector('.streak-badge i');
-                if (fireIcon) {
-                    fireIcon.style.color = streak === 0 ? '#9ca3af' : '#f97316';
-                }
-            }
-
-            // Render Calendar
-            renderStreakCalendar(loginHistory);
         }
+
+        renderStreakCalendar(loginHistory);
     } catch (e) {
         console.error("Streak calculation error:", e);
     }
@@ -297,50 +307,57 @@ window.renderStreakCalendar = function(loginHistory) {
 
 // Data Sync Logic for Profile and Gamification
 window.syncUserData = async function() {
-    const userId = localStorage.getItem('firebase_user_id');
-    if (!userId || !window.firebaseDB || !window.firebaseGetDoc || !window.firebaseDoc) return;
-    
+    if (localStorage.getItem('registered') !== 'true') return;
+    let userId = localStorage.getItem('firebase_user_id');
+
     try {
-        const userRef = window.firebaseDoc(window.firebaseDB, "users", userId);
-        const docSnap = await window.firebaseGetDoc(userRef);
-        
-        if (docSnap.exists()) {
-            const data = docSnap.data();
-            
-            // 1. Sync Progress (Completed Lessons)
-            if (data.completed_lessons) {
-                window.userCompletedLessons = data.completed_lessons;
-            }
-            const lsEl = document.getElementById('profile-stat-lessons');
-            if (lsEl) lsEl.innerText = window.userCompletedLessons.length;
-            
-            // 2. Sync Profile Stats
-            const realXP = data.xp || 0;
-            const streak = data.streak || 0;
-            const isPremium = data.isPremium || false;
-            
-            localStorage.setItem('user_xp', realXP);
-            localStorage.setItem('is_premium', isPremium ? 'true' : 'false');
-            
-            const xpEl = document.getElementById('profile-stat-xp');
-            if (xpEl) xpEl.innerText = realXP + ' xp';
-            
-            const streakEl = document.getElementById('profile-stat-streak');
-            if (streakEl) streakEl.innerText = streak;
-            
-            // Re-render Video Grid if it's open to show checkmarks
-            if (window.filterVideoLessons) {
-                const activeChip = document.querySelector('.filter-chip.active');
-                if (activeChip) {
-                    const cat = activeChip.dataset.cat || 'all';
-                    window.filterVideoLessons(cat);
+        let data;
+        if (!userId) {
+            data = await window.ensureBackendUser();
+            userId = data.id;
+        } else {
+            try {
+                data = await window.apiRequest(`/api/users/${encodeURIComponent(userId)}`);
+            } catch (err) {
+                if (err.status === 404) {
+                    data = await window.ensureBackendUser();
+                } else {
+                    throw err;
                 }
             }
-            
-            // Run existing checkAndUpdateStreak logic for today's increment
-            if (window.checkAndUpdateStreak) {
-                window.checkAndUpdateStreak();
+        }
+
+        if (data.completed_lessons) {
+            window.userCompletedLessons = data.completed_lessons;
+        }
+        const lsEl = document.getElementById('profile-stat-lessons');
+        if (lsEl) lsEl.innerText = window.userCompletedLessons.length;
+
+        const realXP = data.xp || 0;
+        const streak = data.streak || 0;
+        const isPremium = Boolean(data.isPremium);
+
+        localStorage.setItem('user_xp', String(realXP));
+        localStorage.setItem('is_premium', isPremium ? 'true' : 'false');
+        if (data.name) localStorage.setItem('user_name', data.name);
+        if (data.avatar) localStorage.setItem('user_avatar', data.avatar);
+
+        const xpEl = document.getElementById('profile-stat-xp');
+        if (xpEl) xpEl.innerText = realXP + ' xp';
+
+        const streakEl = document.getElementById('profile-stat-streak');
+        if (streakEl) streakEl.innerText = streak;
+
+        if (window.filterVideoLessons) {
+            const activeChip = document.querySelector('.filter-chip.active');
+            if (activeChip) {
+                const cat = activeChip.dataset.cat || 'all';
+                window.filterVideoLessons(cat);
             }
+        }
+
+        if (window.checkAndUpdateStreak) {
+            await window.checkAndUpdateStreak();
         }
     } catch(e) {
         console.error("Error syncing user data:", e);
@@ -401,19 +418,17 @@ window.syncUserData = async function() {
             }
         }
 
-        // Fetch Real XP from Firebase
+        // Fetch Real XP from cache/backend
         const cachedXP = parseInt(localStorage.getItem('user_xp') || '0', 10) || 0;
         const xpEl = document.getElementById('profile-stat-xp');
         if (xpEl) xpEl.textContent = cachedXP + ' xp';
 
         const userId = localStorage.getItem('firebase_user_id');
-        if (userId && window.firebaseDB && window.firebaseGetDoc && window.firebaseDoc) {
-            window.firebaseGetDoc(window.firebaseDoc(window.firebaseDB, "users", userId)).then(docSnap => {
-                if (docSnap.exists()) {
-                    const realXP = docSnap.data().xp || 0;
-                    localStorage.setItem('user_xp', String(realXP));
-                    if (xpEl) xpEl.textContent = realXP + ' xp';
-                }
+        if (userId) {
+            window.apiRequest(`/api/users/${encodeURIComponent(userId)}`).then(data => {
+                const realXP = data.xp || 0;
+                localStorage.setItem('user_xp', String(realXP));
+                if (xpEl) xpEl.textContent = realXP + ' xp';
             }).catch(() => {});
         }
 
@@ -525,29 +540,24 @@ window.syncUserData = async function() {
                 }
                 localStorage.setItem('firebase_user_id', uid);
 
-                // Save to Firebase if available
-                if (window.firebaseDB && window.firebaseSetDoc && window.firebaseDoc) {
-                    try {
-                        const userRef = window.firebaseDoc(window.firebaseDB, "users", uid);
-                        await window.firebaseSetDoc(userRef, {
+                // Save to Backend API (PostgreSQL / SQLite)
+                try {
+                    await window.apiRequest('/api/users/register', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
                             id: uid,
                             name: name,
                             full_name: name,
                             phone: phone,
                             level: level,
                             username: tUser?.username || '',
-                            xp: 50,
-                            streak: 1,
-                            last_login_date: todayStr,
-                            login_history: [todayStr],
                             avatar: `https://ui-avatars.com/api/?name=${encodeURIComponent(name)}&background=random&color=fff`,
-                            completed_lessons: [],
-                            registered_at: new Date().toISOString(),
-                            joined_at: new Date().toISOString()
-                        }, { merge: true });
-                    } catch(err) {
-                        console.error("Firebase save on register failed:", err);
-                    }
+                            today_str: todayStr
+                        })
+                    });
+                } catch(err) {
+                    console.error("Backend save on register failed:", err);
                 }
 
                 userName = name;
@@ -618,38 +628,24 @@ window.syncUserData = async function() {
         if (loadedWritingTasks.length > 0) return;
 
         try {
-            if (window.firebaseDB && window.firebaseGetDocs && window.firebaseCollection) {
-                const db = window.firebaseDB;
-                const snap = await window.firebaseGetDocs(window.firebaseCollection(db, "writing_tasks"));
-                if (!snap.empty) {
-                    loadedWritingTasks = [];
-                    snap.forEach(doc => {
-                        loadedWritingTasks.push({
-                            id: doc.id,
-                            ...doc.data()
-                        });
-                    });
-                    
-                    // Sort tasks by level/id
-                    loadedWritingTasks.sort((a, b) => {
-                        if (a.level !== b.level) {
-                            return a.level.localeCompare(b.level);
-                        }
-                        return (a.id || 0) - (b.id || 0);
-                    });
-                    
-                    // Populate select dropdown
-                    selectEl.innerHTML = '<option value="free">Free Topic / Erkin mavzu</option>';
-                    loadedWritingTasks.forEach(task => {
-                        const option = document.createElement('option');
-                        option.value = task.id;
-                        option.textContent = `[${task.level}] ${task.title}`;
-                        selectEl.appendChild(option);
-                    });
-                }
+            const tasks = await window.apiRequest('/api/writing_tasks');
+            if (Array.isArray(tasks) && tasks.length > 0) {
+                loadedWritingTasks = tasks;
+                loadedWritingTasks.sort((a, b) => {
+                    if (a.level !== b.level) return String(a.level || '').localeCompare(String(b.level || ''));
+                    return (Number(a.task_id || a.id) || 0) - (Number(b.task_id || b.id) || 0);
+                });
+
+                selectEl.innerHTML = '<option value="free">Free Topic / Erkin mavzu</option>';
+                loadedWritingTasks.forEach(task => {
+                    const option = document.createElement('option');
+                    option.value = task.id;
+                    option.textContent = `[${task.level}] ${task.title}`;
+                    selectEl.appendChild(option);
+                });
             }
         } catch (error) {
-            console.error("Failed to load writing tasks from Firestore:", error);
+            console.error("Failed to load writing tasks from API:", error);
         }
     };
 
@@ -875,63 +871,20 @@ window.syncUserData = async function() {
 
     async function loadTestsData() {
         if (practiceTestsData) return practiceTestsData;
-        
+
         try {
-            if (window.firebaseDB && window.firebaseGetDocs && window.firebaseCollection) {
-                const db = window.firebaseDB;
-                const readingSnap = await window.firebaseGetDocs(window.firebaseCollection(db, "reading_tests"));
-                const listeningSnap = await window.firebaseGetDocs(window.firebaseCollection(db, "listening_tests"));
-                
-                if (!readingSnap.empty || !listeningSnap.empty) {
-                    const localData = { reading: {}, listening: {}, speaking: {} };
-                    
-                    readingSnap.forEach(doc => {
-                        const data = doc.data();
-                        const lvl = data.level;
-                        if (!localData.reading[lvl]) {
-                            localData.reading[lvl] = [];
-                        }
-                        localData.reading[lvl].push({
-                            id: data.id,
-                            title: data.title,
-                            content: data.content,
-                            questions: data.questions
-                        });
-                    });
-                    
-                    listeningSnap.forEach(doc => {
-                        const data = doc.data();
-                        const lvl = data.level;
-                        if (!localData.listening[lvl]) {
-                            localData.listening[lvl] = [];
-                        }
-                        localData.listening[lvl].push({
-                            id: data.id,
-                            title: data.title,
-                            youtube_id: data.youtube_id,
-                            questions: data.questions
-                        });
-                    });
-                    
-                    try {
-                        const localRes = await fetch('tests.json');
-                        const localJSON = await localRes.json();
-                        localData.speaking = localJSON.speaking;
-                    } catch (e) {
-                        console.error("Failed to load speaking local fallback, using window.initialTestData", e);
-                        if (window.initialTestData) {
-                            localData.speaking = window.initialTestData.speaking;
-                        }
-                    }
-                    
-                    practiceTestsData = localData;
-                    return practiceTestsData;
+            const apiData = await window.apiRequest('/api/tests');
+            if (apiData && (Object.keys(apiData.reading || {}).length > 0 || Object.keys(apiData.listening || {}).length > 0)) {
+                if (!apiData.speaking || Object.keys(apiData.speaking).length === 0) {
+                    if (window.initialTestData) apiData.speaking = window.initialTestData.speaking;
                 }
+                practiceTestsData = apiData;
+                return practiceTestsData;
             }
         } catch (e) {
-            console.error("Failed to load tests from Firestore, falling back to local json", e);
+            console.error("Failed to load tests from API, falling back to local json", e);
         }
-        
+
         try {
             const res = await fetch('tests.json');
             practiceTestsData = await res.json();
@@ -1058,13 +1011,7 @@ window.syncUserData = async function() {
     let speakingCurrentState = 'main'; // 'main', 'topics', 'prep', 'record', 'loading', 'results'
     let selectedSpeakingPart = '';
 
-    function getBackendUrl(endpoint) {
-        const customBase = (localStorage.getItem('api_base_url') || window.API_BASE_URL || '').trim().replace(/\/+$/, '');
-        if (customBase) return `${customBase}${endpoint}`;
-        const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-        const base = isLocal ? 'http://localhost:8001' : 'https://perfection-webapp.onrender.com';
-        return `${base}${endpoint}`;
-    }
+    const getBackendUrl = window.getBackendUrl;
 
     function updateSpeakingHeader(state, partId = '') {
         speakingCurrentState = state;
@@ -1788,25 +1735,14 @@ async function populateDictionaries() {
     let grammar = [];
 
     try {
-        if (window.firebaseDB && window.firebaseGetDocs && window.firebaseCollection) {
-            const db = window.firebaseDB;
-            
-            const phrasesSnap = await window.firebaseGetDocs(window.firebaseCollection(db, "phrases"));
-            if (!phrasesSnap.empty) {
-                phrasesSnap.forEach(doc => {
-                    phrases.push(doc.data());
-                });
-            }
-            
-            const grammarSnap = await window.firebaseGetDocs(window.firebaseCollection(db, "grammar"));
-            if (!grammarSnap.empty) {
-                grammarSnap.forEach(doc => {
-                    grammar.push(doc.data());
-                });
-            }
-        }
+        const [phrasesRes, grammarRes] = await Promise.all([
+            window.apiRequest('/api/phrases'),
+            window.apiRequest('/api/grammar')
+        ]);
+        if (Array.isArray(phrasesRes)) phrases = phrasesRes;
+        if (Array.isArray(grammarRes)) grammar = grammarRes;
     } catch (e) {
-        console.error("Firestore dictionary load failed, falling back to static lists", e);
+        console.error("API dictionary load failed, falling back to static lists", e);
     }
 
     if (phrases.length === 0) {
@@ -1910,9 +1846,12 @@ window.uploadAvatar = function(event) {
                     if (avatarImg) avatarImg.src = base64Str;
 
                     const userId = localStorage.getItem('firebase_user_id');
-                    if (userId && window.firebaseDB && window.firebaseSetDoc) {
-                        const userRef = window.firebaseDoc(window.firebaseDB, "users", userId);
-                        await window.firebaseSetDoc(userRef, { avatar: base64Str }, { merge: true });
+                    if (userId) {
+                        await window.apiRequest(`/api/users/${encodeURIComponent(userId)}`, {
+                            method: 'PATCH',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ avatar: base64Str })
+                        });
                     }
                     alert("Profil rasmi o'zgartirildi!");
                 } catch (err) {
@@ -1966,78 +1905,64 @@ window.loadVideoLessons = async function() {
     `;
 
     try {
-        if (window.firebaseGetDocs && window.firebaseCollection && window.firebaseDB) {
-            const snap = await window.firebaseGetDocs(window.firebaseCollection(window.firebaseDB, "video_lessons"));
-            
-            if (snap.empty) {
-                // Modern Hardcoded Premium Videos Fallback
-                allVideoLessons = [
-                    {
-                        id: 'ef_zamon_1',
-                        level: 'Grammar',
-                        title: "Ingliz tilida zamonlarni o'rganishni oson usuli",
-                        description: 'Zamonlarni tez va oson o\'rganish uchun English Focus maxsus darsi.',
-                        videoUrl: 'https://www.youtube.com/embed/H9zjZeJ4f_w',
-                        thumbnail: 'https://img.youtube.com/vi/H9zjZeJ4f_w/hqdefault.jpg'
-                    },
-                    {
-                        id: 'ef_zamon_2',
-                        level: 'Grammar',
-                        title: 'Present Simple Zamoni',
-                        description: 'Hozirgi oddiy zamon qoidalari va ishlatilish o\'rinlari.',
-                        videoUrl: 'https://www.youtube.com/embed/iNU-Qra30Fs',
-                        thumbnail: 'https://img.youtube.com/vi/iNU-Qra30Fs/hqdefault.jpg'
-                    },
-                    {
-                        id: 'ef_zamon_3',
-                        level: 'Grammar',
-                        title: 'Present Continuous Zamoni',
-                        description: 'Hozirgi davomiy zamonni English Focus bilan o\'rganing.',
-                        videoUrl: 'https://www.youtube.com/embed/EpjMXY04GJU',
-                        thumbnail: 'https://img.youtube.com/vi/EpjMXY04GJU/hqdefault.jpg'
-                    },
-                    {
-                        id: 'ef_zamon_4',
-                        level: 'Grammar',
-                        title: 'Past Simple Zamoni',
-                        description: 'O\'tgan zamon haqida batafsil ma\'lumot va misollar.',
-                        videoUrl: 'https://www.youtube.com/embed/T7g8r8Jxa3w',
-                        thumbnail: 'https://img.youtube.com/vi/T7g8r8Jxa3w/hqdefault.jpg'
-                    },
-                    {
-                        id: 'ef_zamon_5',
-                        level: 'Grammar',
-                        title: 'Present Perfect Zamoni',
-                        description: 'Present Perfect qachon va qanday ishlatilishi haqida.',
-                        videoUrl: 'https://www.youtube.com/embed/8A-IouiJJ-g',
-                        thumbnail: 'https://img.youtube.com/vi/8A-IouiJJ-g/hqdefault.jpg'
-                    }
-                ];
-            } else {
-                allVideoLessons = [];
-                snap.forEach(doc => {
-                    allVideoLessons.push({
-                        id: doc.id,
-                        ...doc.data()
-                    });
-                });
-            }
-            
-            // Sort by order/level
-            allVideoLessons.sort((a, b) => {
-                const levelOrder = { 'Grammar': 1, 'Vocabulary': 2, 'IELTS Prep': 3 };
-                const orderA = levelOrder[a.level] || 99;
-                const orderB = levelOrder[b.level] || 99;
-                if (orderA !== orderB) return orderA - orderB;
-                return (a.order || 0) - (b.order || 0);
-            });
-
-            filterVideoLessons('all');
+        const apiVideos = await window.apiRequest('/api/video_lessons');
+        if (!Array.isArray(apiVideos) || apiVideos.length === 0) {
+            allVideoLessons = [
+                {
+                    id: 'ef_zamon_1',
+                    level: 'Grammar',
+                    title: "Ingliz tilida zamonlarni o'rganishni oson usuli",
+                    description: 'Zamonlarni tez va oson o\'rganish uchun English Focus maxsus darsi.',
+                    videoUrl: 'https://www.youtube.com/embed/H9zjZeJ4f_w',
+                    thumbnail: 'https://img.youtube.com/vi/H9zjZeJ4f_w/hqdefault.jpg'
+                },
+                {
+                    id: 'ef_zamon_2',
+                    level: 'Grammar',
+                    title: 'Present Simple Zamoni',
+                    description: 'Hozirgi oddiy zamon qoidalari va ishlatilish o\'rinlari.',
+                    videoUrl: 'https://www.youtube.com/embed/iNU-Qra30Fs',
+                    thumbnail: 'https://img.youtube.com/vi/iNU-Qra30Fs/hqdefault.jpg'
+                },
+                {
+                    id: 'ef_zamon_3',
+                    level: 'Grammar',
+                    title: 'Present Continuous Zamoni',
+                    description: 'Hozirgi davomiy zamonni English Focus bilan o\'rganing.',
+                    videoUrl: 'https://www.youtube.com/embed/EpjMXY04GJU',
+                    thumbnail: 'https://img.youtube.com/vi/EpjMXY04GJU/hqdefault.jpg'
+                },
+                {
+                    id: 'ef_zamon_4',
+                    level: 'Grammar',
+                    title: 'Past Simple Zamoni',
+                    description: 'O\'tgan zamon haqida batafsil ma\'lumot va misollar.',
+                    videoUrl: 'https://www.youtube.com/embed/T7g8r8Jxa3w',
+                    thumbnail: 'https://img.youtube.com/vi/T7g8r8Jxa3w/hqdefault.jpg'
+                },
+                {
+                    id: 'ef_zamon_5',
+                    level: 'Grammar',
+                    title: 'Present Perfect Zamoni',
+                    description: 'Present Perfect qachon va qanday ishlatilishi haqida.',
+                    videoUrl: 'https://www.youtube.com/embed/8A-IouiJJ-g',
+                    thumbnail: 'https://img.youtube.com/vi/8A-IouiJJ-g/hqdefault.jpg'
+                }
+            ];
         } else {
-            grid.innerHTML = `<div class="text-center w-100" style="grid-column:1/-1; color:var(--text-muted);">Firebase connection not ready. Using offline mode.</div>`;
-            // Trigger fallback manually if no firebase
-            throw new Error("No Firebase");
+            allVideoLessons = apiVideos;
         }
+
+        // Sort by order/level
+        allVideoLessons.sort((a, b) => {
+            const levelOrder = { 'Grammar': 1, 'Vocabulary': 2, 'IELTS Prep': 3 };
+            const orderA = levelOrder[a.level] || 99;
+            const orderB = levelOrder[b.level] || 99;
+            if (orderA !== orderB) return orderA - orderB;
+            return (a.order || 0) - (b.order || 0);
+        });
+
+        filterVideoLessons('all');
     } catch (e) {
         console.error("Error loading video lessons, using fallback:", e);
         
@@ -2135,9 +2060,12 @@ window.saveProfileChanges = async function() {
             localStorage.setItem('user_avatar', newAvatar);
         }
 
-        if (userId && window.firebaseDB && window.firebaseSetDoc) {
-            const userRef = window.firebaseDoc(window.firebaseDB, "users", userId);
-            await window.firebaseSetDoc(userRef, updates, { merge: true });
+        if (userId) {
+            await window.apiRequest(`/api/users/${encodeURIComponent(userId)}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(updates)
+            });
         }
         
         if (window.updateUserUI) window.updateUserUI();
@@ -2165,19 +2093,15 @@ window.loadLeaderboard = async function() {
     listContainer.innerHTML = '';
 
     try {
-        if (!window.firebaseDB) throw new Error("Firebase not ready");
-
-        const usersSnap = await window.firebaseGetDocs(window.firebaseCollection(window.firebaseDB, "users"));
-        let usersList = [];
-        usersSnap.forEach(doc => {
-            const d = doc.data();
+        const rawUsers = await window.apiRequest('/api/leaderboard');
+        let usersList = (Array.isArray(rawUsers) ? rawUsers : []).map(d => {
             const displayName = d.full_name || d.name || 'Unknown';
-            usersList.push({
-                id: doc.id,
+            return {
+                id: d.id,
                 name: displayName,
                 xp: d.xp || 0,
                 avatar: d.avatar || `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=random&color=fff`
-            });
+            };
         });
 
         // Sort by XP descending
@@ -2462,10 +2386,13 @@ window.submitVideoMCQ = async function(btn, isCorrect) {
         const userId = localStorage.getItem('firebase_user_id');
         if (window.currentVideoId && window.userCompletedLessons && !window.userCompletedLessons.includes(window.currentVideoId)) {
             window.userCompletedLessons.push(window.currentVideoId);
-            if (userId && window.firebaseDB && window.firebaseUpdateDoc) {
+            if (userId) {
                 try {
-                    const userRef = window.firebaseDoc(window.firebaseDB, "users", userId);
-                    await window.firebaseUpdateDoc(userRef, { completed_lessons: window.userCompletedLessons });
+                    await window.apiRequest(`/api/users/${encodeURIComponent(userId)}`, {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ completed_lessons: window.userCompletedLessons })
+                    });
                 } catch(e) { console.error("Error saving completed lessons:", e); }
             }
             if (window.filterVideoLessons) {
@@ -2513,10 +2440,13 @@ window.processMockPayment = async function(method, btnEl) {
     // Simulate API delay
     await new Promise(r => setTimeout(r, 1500));
     
-    if (userId && window.firebaseDB && window.firebaseUpdateDoc) {
+    if (userId) {
         try {
-            const userRef = window.firebaseDoc(window.firebaseDB, "users", userId);
-            await window.firebaseUpdateDoc(userRef, { isPremium: true });
+            await window.apiRequest(`/api/users/${encodeURIComponent(userId)}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ isPremium: true })
+            });
             localStorage.setItem('is_premium', 'true');
             
             if (window.Telegram && window.Telegram.WebApp) {
@@ -2533,7 +2463,7 @@ window.processMockPayment = async function(method, btnEl) {
             alert("To'lovni tasdiqlashda xatolik yuz berdi.");
         }
     } else {
-        // Fallback if firebase not ready
+        // Fallback if not registered remotely
         localStorage.setItem('is_premium', 'true');
         alert(`Muvaffaqiyatli! Premium faollashtirildi (${method}).`);
         closePaymentModal();
@@ -2571,11 +2501,14 @@ window.selectAvatar = async function(url) {
     localStorage.setItem('user_avatar', url);
     
     const userId = localStorage.getItem('firebase_user_id');
-    if (userId && window.firebaseDB && window.firebaseSetDoc) {
+    if (userId) {
         try {
-            const userRef = window.firebaseDoc(window.firebaseDB, "users", userId);
-            await window.firebaseSetDoc(userRef, { avatar: url }, { merge: true });
-        } catch(e) { console.error("Avatar save error (Firebase):", e); }
+            await window.apiRequest(`/api/users/${encodeURIComponent(userId)}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ avatar: url })
+            });
+        } catch(e) { console.error("Avatar save error:", e); }
     }
     updateUserUI(); // Update everywhere else immediately
 };

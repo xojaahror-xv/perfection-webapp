@@ -1883,25 +1883,34 @@
         </section>
     </main>
 
-    <script type="module">
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-        import { getFirestore, collection, addDoc, getDocs, doc, deleteDoc, updateDoc, setDoc } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
-        import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+    <script>
+        function getAdminApiUrl(endpoint) {
+            const customBase = (localStorage.getItem('api_base_url') || window.API_BASE_URL || '').trim().replace(/\/+$/, '');
+            if (customBase) return `${customBase}${endpoint}`;
+            const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+            const base = isLocal ? 'http://localhost:8001' : 'https://perfection-webapp.onrender.com';
+            return `${base}${endpoint}`;
+        }
 
-        const firebaseConfig = {
-            apiKey: "AIzaSyA8EUgNduxpAJzGmCrE9j7C4FhMGHb9p98",
-            authDomain: "perfection-english.firebaseapp.com",
-            projectId: "perfection-english",
-            storageBucket: "perfection-english.firebasestorage.app",
-            messagingSenderId: "463266732967",
-            appId: "1:463266732967:web:55cabf7ec04024eaddf482",
-            measurementId: "G-4Z6ZG1H57G"
-        };
-
-        const app = initializeApp(firebaseConfig);
-        const db = getFirestore(app);
-        const auth = getAuth(app);
-        const ALLOWED_ADMINS = ["xojaahror06@gmail.com", "azamatbekniyozov@gmail.com"];
+        async function adminFetch(endpoint, options = {}) {
+            const token = localStorage.getItem('admin_token') || '';
+            const headers = { ...(options.headers || {}) };
+            if (token) headers['Authorization'] = `Bearer ${token}`;
+            if (options.body && !headers['Content-Type']) {
+                headers['Content-Type'] = 'application/json';
+            }
+            const res = await fetch(getAdminApiUrl(endpoint), { ...options, headers });
+            if (res.status === 401) {
+                localStorage.removeItem('admin_token');
+                document.getElementById('admin-login-overlay').style.display = 'flex';
+                throw new Error("Admin sessiyasi tugagan. Qayta kiring.");
+            }
+            if (!res.ok) {
+                const msg = await res.text().catch(() => res.statusText);
+                throw new Error(msg || `HTTP ${res.status}`);
+            }
+            return res.json();
+        }
 
         // Global arrays to store data locally
         let studentsList = [];
@@ -1912,31 +1921,28 @@
         let writingTasks = [];
         let videoLessonsList = [];
 
-        // Auth State Listener
-        onAuthStateChanged(auth, (user) => {
-            if (user) {
-                const email = user.email ? user.email.toLowerCase() : "";
-                if (ALLOWED_ADMINS.includes(email)) {
-                    document.getElementById('admin-login-overlay').style.display = 'none';
-                    loadAllData();
-                } else {
-                    alert("Ruxsat berilmagan! Siz admin emassiz.");
-                    signOut(auth);
-                }
-            } else {
+        // Check Admin session on page load
+        (async function checkAdminSession() {
+            const token = localStorage.getItem('admin_token');
+            if (!token) {
+                document.getElementById('admin-login-overlay').style.display = 'flex';
+                return;
+            }
+            try {
+                await adminFetch('/api/admin/me');
+                document.getElementById('admin-login-overlay').style.display = 'none';
+                loadAllData();
+            } catch (e) {
                 document.getElementById('admin-login-overlay').style.display = 'flex';
             }
-        });
+        })();
 
         // Handle Sign Out
         window.handleAdminSignOut = async function() {
             if (!confirm("Tizimdan chiqishni xohlaysizmi?")) return;
-            try {
-                await signOut(auth);
-                showToast("Tizimdan chiqildi", "success");
-            } catch (e) {
-                showToast("Tizimdan chiqishda xatolik: " + e.message, "error");
-            }
+            localStorage.removeItem('admin_token');
+            document.getElementById('admin-login-overlay').style.display = 'flex';
+            showToast("Tizimdan chiqildi", "success");
         };
 
         // Login Submit Handler
@@ -1946,12 +1952,23 @@
                 e.preventDefault();
                 const email = document.getElementById('login-email').value.trim();
                 const password = document.getElementById('login-password').value;
-                
+
                 showLoader("Tizimga kirilmoqda...");
                 try {
-                    await signInWithEmailAndPassword(auth, email, password);
+                    const res = await fetch(getAdminApiUrl('/api/admin/login'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ email, password })
+                    });
+                    if (!res.ok) {
+                        throw new Error("Email yoki parol noto'g'ri!");
+                    }
+                    const data = await res.json();
+                    localStorage.setItem('admin_token', data.token);
                     hideLoader();
+                    document.getElementById('admin-login-overlay').style.display = 'none';
                     showToast("Muvaffaqiyatli kirdingiz!", "success");
+                    loadAllData();
                 } catch (err) {
                     hideLoader();
                     console.error(err);
@@ -1963,204 +1980,13 @@
         // Global seeder function
         window.seedDatabaseIfEmpty = async function() {
             if(!confirm("Barcha boshlang'ich ma'lumotlarni bazaga yuklashni tasdiqlaysizmi? (Bunda faqat bo'sh bo'lgan bo'limlar to'ldiriladi)")) return;
-            
+
             showLoader("Baza tekshirilmoqda va to'ldirilmoqda...");
             try {
-                // Fetch local JSON base with static fallback
-                let testData = window.initialTestData;
-                try {
-                    const res = await fetch('tests.json');
-                    testData = await res.json();
-                } catch (fetchErr) {
-                    console.log("Using static window.initialTestData for seeding", fetchErr);
-                }
-
-                // 1. Seed Reading Tests
-                const currentReading = await getDocs(collection(db, "reading_tests"));
-                let rCount = 0;
-                if (currentReading.empty) {
-                    showLoader("Reading testlar bazaga yozilmoqda...");
-                    for (const level in testData.reading) {
-                        for (const test of testData.reading[level]) {
-                            await addDoc(collection(db, "reading_tests"), {
-                                level: level,
-                                id: test.id,
-                                title: test.title,
-                                content: test.content,
-                                questions: test.questions
-                            });
-                            rCount++;
-                        }
-                    }
-                }
-
-                // 2. Seed Listening Tests
-                const currentListening = await getDocs(collection(db, "listening_tests"));
-                let lCount = 0;
-                if (currentListening.empty) {
-                    showLoader("Listening testlar bazaga yozilmoqda...");
-                    for (const level in testData.listening) {
-                        for (const test of testData.listening[level]) {
-                            await addDoc(collection(db, "listening_tests"), {
-                                level: level,
-                                id: test.id,
-                                title: test.title,
-                                youtube_id: test.youtube_id,
-                                questions: test.questions
-                            });
-                            lCount++;
-                        }
-                    }
-                }
-
-                // 3. Seed Phrases
-                const currentPhrases = await getDocs(collection(db, "phrases"));
-                let pCount = 0;
-                if (currentPhrases.empty) {
-                    showLoader("Iboralar bazaga yozilmoqda...");
-                    const initialPhrases = [
-                        { en: "Hello / Hi", uz: "Salom" },
-                        { en: "Good morning", uz: "Xayrli tong" },
-                        { en: "Good evening", uz: "Xayrli kech" },
-                        { en: "How are you?", uz: "Qandaysiz?" },
-                        { en: "I'm fine, thank you", uz: "Men yaxshiman, rahmat" },
-                        { en: "What is your name?", uz: "Ismingiz nima?" },
-                        { en: "My name is...", uz: "Mening ismim..." },
-                        { en: "Nice to meet you", uz: "Tanishganimdan xursandman" },
-                        { en: "Please", uz: "Iltimos" },
-                        { en: "Thank you very much", uz: "Katta rahmat" },
-                        { en: "You're welcome", uz: "Arzimaydi" },
-                        { en: "Excuse me", uz: "Kechirasiz (e'tibor qaratish uchun)" },
-                        { en: "I'm sorry", uz: "Kechirasiz (uzr so'rash)" },
-                        { en: "I don't understand", uz: "Men tushunmadim" },
-                        { en: "Could you repeat that?", uz: "Qaytarib yubora olasizmi?" },
-                        { en: "Do you speak English?", uz: "Inglizcha gapirasizmi?" },
-                        { en: "How much is this?", uz: "Bu qancha turadi?" },
-                        { en: "Where is the bathroom?", uz: "Hojatxona qayerda?" },
-                        { en: "Help!", uz: "Yordam bering!" },
-                        { en: "Goodbye", uz: "Xayr" }
-                    ];
-                    for (let p of initialPhrases) {
-                        await addDoc(collection(db, "phrases"), p);
-                        pCount++;
-                    }
-                }
-
-                // 4. Seed Grammar
-                const currentGrammar = await getDocs(collection(db, "grammar"));
-                let gCount = 0;
-                if (currentGrammar.empty) {
-                    showLoader("Grammatika bazaga yozilmoqda...");
-                    const initialGrammar = [
-                        { topic: "Noun (Ot)", desc: "Shaxs, narsa, joy yoki g'oyani bildiradi. Masalan: dog, city, beauty." },
-                        { topic: "Pronoun (Olmosh)", desc: "Otning o'rnida ishlatiladi. Masalan: he, she, it, they." },
-                        { topic: "Verb (Fe'l)", desc: "Harakat yoki holatni bildiradi. Masalan: run, is, jump." },
-                        { topic: "Adjective (Sifat)", desc: "Otni tasvirlaydi. Masalan: big, red, beautiful." },
-                        { topic: "Present Simple", desc: "Doimiy va odatiy harakatlar uchun. (I work every day)" },
-                        { topic: "Present Continuous", desc: "Ayni paytda sodir bo'layotgan harakatlar. (I am working now)" },
-                        { topic: "Past Simple", desc: "O'tgan zamondagi tugallangan harakatlar. (I worked yesterday)" },
-                        { topic: "Future Simple", desc: "Kelajakdagi maqsad va harakatlar. (I will work tomorrow)" },
-                        { topic: "Articles (a/an/the)", desc: "Otlar oldida qo'llaniluvchi artikllar. Birlik otlar uchun 'a/an', aniq narsalar uchun 'the'." },
-                        { topic: "Prepositions (Predloglar)", desc: "O'rin-joy yoki vaqtni ko'rsatadi. Masalan: in, on, at, under." }
-                    ];
-                    for (let g of initialGrammar) {
-                        await addDoc(collection(db, "grammar"), g);
-                        gCount++;
-                    }
-                }
-
-                // 5. Seed Writing Tasks
-                const currentWriting = await getDocs(collection(db, "writing_tasks"));
-                let wCount = 0;
-                if (currentWriting.empty) {
-                    showLoader("Writing topshiriqlar bazaga yozilmoqda...");
-                    const initialWriting = [
-                        {
-                            level: "IELTS Task 2",
-                            id: 1,
-                            title: "Online Education vs Traditional Classrooms",
-                            prompt: "Some people believe that online education is more effective than traditional classroom learning, while others disagree. Discuss both views and give your opinion.",
-                            image: null,
-                            attachment: null,
-                            attachment_name: null
-                        },
-                        {
-                            level: "IELTS Task 1",
-                            id: 1,
-                            title: "Bar Chart of Global Energy Consumption",
-                            prompt: "The chart below shows the consumption of energy from different sources in several countries in 2025. Summarise the information by selecting and reporting the main features, and make comparisons where relevant.",
-                            image: null,
-                            attachment: null,
-                            attachment_name: null
-                        },
-                        {
-                            level: "CEFR Part 1.1",
-                            id: 1,
-                            title: "Letter to a Friend",
-                            prompt: "Write a letter to your friend telling them about a book you read recently. Explain why you enjoyed it and why they should read it too.",
-                            image: null,
-                            attachment: null,
-                            attachment_name: null
-                        }
-                    ];
-                    for (let w of initialWriting) {
-                        await addDoc(collection(db, "writing_tasks"), w);
-                        wCount++;
-                    }
-                }
-
-                // 6. Seed Video Lessons
-                const currentVideos = await getDocs(collection(db, "video_lessons"));
-                let vCount = 0;
-                if (currentVideos.empty) {
-                    showLoader("Video darslar bazaga yozilmoqda...");
-                    const initialVideos = [
-                        {
-                            level: "Grammar",
-                            order: 1,
-                            title: "Ingliz tilida zamonlarni o'rganishni oson usuli",
-                            videoUrl: "https://www.youtube.com/embed/H9zjZeJ4f_w",
-                            description: "Zamonlarni tez va oson o'rganish uchun English Focus maxsus darsi."
-                        },
-                        {
-                            level: "Grammar",
-                            order: 2,
-                            title: "Present Simple Zamoni",
-                            videoUrl: "https://www.youtube.com/embed/iNU-Qra30Fs",
-                            description: "Hozirgi oddiy zamon qoidalari va ishlatilish o'rinlari."
-                        },
-                        {
-                            level: "Grammar",
-                            order: 3,
-                            title: "Present Continuous Zamoni",
-                            videoUrl: "https://www.youtube.com/embed/EpjMXY04GJU",
-                            description: "Hozirgi davomiy zamonni English Focus bilan o'rganing."
-                        },
-                        {
-                            level: "Grammar",
-                            order: 4,
-                            title: "Past Simple Zamoni",
-                            videoUrl: "https://www.youtube.com/embed/T7g8r8Jxa3w",
-                            description: "O'tgan zamon haqida batafsil ma'lumot va misollar."
-                        },
-                        {
-                            level: "Grammar",
-                            order: 5,
-                            title: "Present Perfect Zamoni",
-                            videoUrl: "https://www.youtube.com/embed/8A-IouiJJ-g",
-                            description: "Present Perfect qachon va qanday ishlatilishi haqida."
-                        }
-                    ];
-                    for (let v of initialVideos) {
-                        await addDoc(collection(db, "video_lessons"), v);
-                        vCount++;
-                    }
-                }
-
+                const counts = await adminFetch('/api/admin/seed', { method: 'POST' });
                 hideLoader();
-                showToast(`Seeding yakunlandi! Yuklandi: ${rCount} ta reading, ${lCount} ta listening, ${pCount} ta ibora, ${gCount} ta qoida, ${wCount} ta writing, ${vCount} ta video.`, 'success');
+                showToast(`Seeding yakunlandi! Yuklandi: ${counts.reading} ta reading, ${counts.listening} ta listening, ${counts.phrases} ta ibora, ${counts.grammar} ta qoida, ${counts.writing} ta writing, ${counts.videos} ta video.`, 'success');
                 loadAllData();
-
             } catch (e) {
                 hideLoader();
                 showToast("Seedingda xatolik yuz berdi: " + e.message, 'error');
@@ -2236,11 +2062,7 @@
         // --- STUDENTS DIRECTORY ---
         async function fetchStudents() {
             try {
-                const snap = await getDocs(collection(db, "users"));
-                studentsList = [];
-                snap.forEach(doc => {
-                    studentsList.push({ dbId: doc.id, ...doc.data() });
-                });
+                studentsList = await adminFetch('/api/admin/students');
                 renderStudents(studentsList);
                 document.getElementById('stat-students').innerText = studentsList.length;
             } catch (e) {
@@ -2282,7 +2104,7 @@
             if(!confirm("Haqiqatdan ham ushbu talabani o'chirmoqchimisiz?")) return;
             showLoader("Talaba o'chirilmoqda...");
             try {
-                await deleteDoc(doc(db, "users", id));
+                await adminFetch(`/api/admin/students/${encodeURIComponent(id)}`, { method: 'DELETE' });
                 hideLoader();
                 showToast("Talaba muvaffaqiyatli o'chirildi!", 'success');
                 fetchStudents();
@@ -2385,11 +2207,7 @@
 
         async function fetchReadingTests() {
             try {
-                const snap = await getDocs(collection(db, "reading_tests"));
-                readingTests = [];
-                snap.forEach(doc => {
-                    readingTests.push({ dbId: doc.id, ...doc.data() });
-                });
+                readingTests = await adminFetch('/api/admin/reading');
                 renderReadingTests();
                 document.getElementById('stat-reading').innerText = readingTests.length;
             } catch (e) {
@@ -2499,12 +2317,10 @@
                 };
 
                 if (dbId) {
-                    // Update
-                    await updateDoc(doc(db, "reading_tests", dbId), data);
+                    await adminFetch(`/api/admin/reading/${encodeURIComponent(dbId)}`, { method: 'PUT', body: JSON.stringify(data) });
                     showToast("Reading test muvaffaqiyatli yangilandi!", 'success');
                 } else {
-                    // Create
-                    await addDoc(collection(db, "reading_tests"), data);
+                    await adminFetch('/api/admin/reading', { method: 'POST', body: JSON.stringify(data) });
                     showToast("Yangi Reading test qo'shildi!", 'success');
                 }
                 
@@ -2527,7 +2343,7 @@
             if(!confirm("Ushbu testni butunlay o'chirmoqchimisiz?")) return;
             showLoader("Test o'chirilmoqda...");
             try {
-                await deleteDoc(doc(db, "reading_tests", dbId));
+                await adminFetch(`/api/admin/reading/${encodeURIComponent(dbId)}`, { method: 'DELETE' });
                 hideLoader();
                 showToast("Test o'chirildi!", 'success');
                 fetchReadingTests();
@@ -2541,11 +2357,7 @@
         // --- LISTENING CRUD ---
         async function fetchListeningTests() {
             try {
-                const snap = await getDocs(collection(db, "listening_tests"));
-                listeningTests = [];
-                snap.forEach(doc => {
-                    listeningTests.push({ dbId: doc.id, ...doc.data() });
-                });
+                listeningTests = await adminFetch('/api/admin/listening');
                 renderListeningTests();
                 document.getElementById('stat-listening').innerText = listeningTests.length;
             } catch (e) {
@@ -2652,10 +2464,10 @@
                 };
 
                 if (dbId) {
-                    await updateDoc(doc(db, "listening_tests", dbId), data);
+                    await adminFetch(`/api/admin/listening/${encodeURIComponent(dbId)}`, { method: 'PUT', body: JSON.stringify(data) });
                     showToast("Listening test muvaffaqiyatli yangilandi!", 'success');
                 } else {
-                    await addDoc(collection(db, "listening_tests"), data);
+                    await adminFetch('/api/admin/listening', { method: 'POST', body: JSON.stringify(data) });
                     showToast("Yangi Listening test qo'shildi!", 'success');
                 }
                 
@@ -2677,7 +2489,7 @@
             if(!confirm("Ushbu listening testni butunlay o'chirmoqchimisiz?")) return;
             showLoader("Test o'chirilmoqda...");
             try {
-                await deleteDoc(doc(db, "listening_tests", dbId));
+                await adminFetch(`/api/admin/listening/${encodeURIComponent(dbId)}`, { method: 'DELETE' });
                 hideLoader();
                 showToast("Listening test o'chirildi!", 'success');
                 fetchListeningTests();
@@ -2691,11 +2503,7 @@
         // --- PHRASES CRUD ---
         async function fetchPhrases() {
             try {
-                const snap = await getDocs(collection(db, "phrases"));
-                phrasesList = [];
-                snap.forEach(doc => {
-                    phrasesList.push({ dbId: doc.id, ...doc.data() });
-                });
+                phrasesList = await adminFetch('/api/admin/phrases');
                 renderPhrases();
                 document.getElementById('stat-phrases').innerText = phrasesList.length;
             } catch (e) {
@@ -2760,10 +2568,10 @@
             showLoader("Ibora saqlanmoqda...");
             try {
                 if (dbId) {
-                    await updateDoc(doc(db, "phrases", dbId), { en, uz });
+                    await adminFetch(`/api/admin/phrases/${encodeURIComponent(dbId)}`, { method: 'PUT', body: JSON.stringify({ en, uz }) });
                     showToast("Ibora yangilandi!", 'success');
                 } else {
-                    await addDoc(collection(db, "phrases"), { en, uz });
+                    await adminFetch('/api/admin/phrases', { method: 'POST', body: JSON.stringify({ en, uz }) });
                     showToast("Yangi ibora qo'shildi!", 'success');
                 }
                 cancelPhraseEdit();
@@ -2779,7 +2587,7 @@
             if(!confirm("Ushbu iborani o'chirib tashlaysizmi?")) return;
             showLoader("Ibora o'chirilmoqda...");
             try {
-                await deleteDoc(doc(db, "phrases", dbId));
+                await adminFetch(`/api/admin/phrases/${encodeURIComponent(dbId)}`, { method: 'DELETE' });
                 hideLoader();
                 showToast("Ibora o'chirildi", 'success');
                 fetchPhrases();
@@ -2793,11 +2601,7 @@
         // --- GRAMMAR CRUD ---
         async function fetchGrammar() {
             try {
-                const snap = await getDocs(collection(db, "grammar"));
-                grammarList = [];
-                snap.forEach(doc => {
-                    grammarList.push({ dbId: doc.id, ...doc.data() });
-                });
+                grammarList = await adminFetch('/api/admin/grammar');
                 renderGrammar();
             } catch (e) {
                 console.error(e);
@@ -2858,10 +2662,10 @@
             showLoader("Qoida saqlanmoqda...");
             try {
                 if (dbId) {
-                    await updateDoc(doc(db, "grammar", dbId), { topic, desc });
+                    await adminFetch(`/api/admin/grammar/${encodeURIComponent(dbId)}`, { method: 'PUT', body: JSON.stringify({ topic, desc }) });
                     showToast("Grammatika qoidasi yangilandi!", 'success');
                 } else {
-                    await addDoc(collection(db, "grammar"), { topic, desc });
+                    await adminFetch('/api/admin/grammar', { method: 'POST', body: JSON.stringify({ topic, desc }) });
                     showToast("Grammatika qoidasi qo'shildi!", 'success');
                 }
                 cancelGrammarEdit();
@@ -2877,7 +2681,7 @@
             if(!confirm("Ushbu qoidani o'chirasizmi?")) return;
             showLoader("Qoida o'chirilmoqda...");
             try {
-                await deleteDoc(doc(db, "grammar", dbId));
+                await adminFetch(`/api/admin/grammar/${encodeURIComponent(dbId)}`, { method: 'DELETE' });
                 hideLoader();
                 showToast("Grammatika o'chirildi", 'success');
                 fetchGrammar();
@@ -2890,11 +2694,7 @@
         // --- WRITING CRUD ---
         async function fetchWritingTasks() {
             try {
-                const snap = await getDocs(collection(db, "writing_tasks"));
-                writingTasks = [];
-                snap.forEach(doc => {
-                    writingTasks.push({ dbId: doc.id, ...doc.data() });
-                });
+                writingTasks = await adminFetch('/api/admin/writing');
                 renderWritingTasks();
                 const statWritingEl = document.getElementById('stat-writing');
                 if (statWritingEl) statWritingEl.innerText = writingTasks.length;
@@ -3016,10 +2816,10 @@
                 };
 
                 if (dbId) {
-                    await updateDoc(doc(db, "writing_tasks", dbId), data);
+                    await adminFetch(`/api/admin/writing/${encodeURIComponent(dbId)}`, { method: 'PUT', body: JSON.stringify(data) });
                     showToast("Writing topshiriq muvaffaqiyatli yangilandi!", 'success');
                 } else {
-                    await addDoc(collection(db, "writing_tasks"), data);
+                    await adminFetch('/api/admin/writing', { method: 'POST', body: JSON.stringify(data) });
                     showToast("Yangi writing topshiriq qo'shildi!", 'success');
                 }
                 
@@ -3043,7 +2843,7 @@
             if(!confirm("Ushbu topshiriqni butunlay o'chirmoqchimisiz?")) return;
             showLoader("Topshiriq o'chirilmoqda...");
             try {
-                await deleteDoc(doc(db, "writing_tasks", dbId));
+                await adminFetch(`/api/admin/writing/${encodeURIComponent(dbId)}`, { method: 'DELETE' });
                 hideLoader();
                 showToast("Writing topshiriq o'chirildi!", 'success');
                 fetchWritingTasks();
@@ -3056,11 +2856,7 @@
         // --- VIDEO LESSONS CRUD ---
         async function fetchVideoLessons() {
             try {
-                const snap = await getDocs(collection(db, "video_lessons"));
-                videoLessonsList = [];
-                snap.forEach(doc => {
-                    videoLessonsList.push({ dbId: doc.id, ...doc.data() });
-                });
+                videoLessonsList = await adminFetch('/api/admin/videos');
                 renderVideoLessons();
                 const statVideosEl = document.getElementById('stat-videos');
                 if (statVideosEl) statVideosEl.innerText = videoLessonsList.length;
@@ -3148,10 +2944,10 @@
                 };
 
                 if (dbId) {
-                    await updateDoc(doc(db, "video_lessons", dbId), data);
+                    await adminFetch(`/api/admin/videos/${encodeURIComponent(dbId)}`, { method: 'PUT', body: JSON.stringify(data) });
                     showToast("Video dars muvaffaqiyatli yangilandi!", 'success');
                 } else {
-                    await addDoc(collection(db, "video_lessons"), data);
+                    await adminFetch('/api/admin/videos', { method: 'POST', body: JSON.stringify(data) });
                     showToast("Yangi video dars qo'shildi!", 'success');
                 }
 
@@ -3173,7 +2969,7 @@
             if(!confirm("Ushbu video darsni butunlay o'chirmoqchimisiz?")) return;
             showLoader("Video dars o'chirilmoqda...");
             try {
-                await deleteDoc(doc(db, "video_lessons", dbId));
+                await adminFetch(`/api/admin/videos/${encodeURIComponent(dbId)}`, { method: 'DELETE' });
                 hideLoader();
                 showToast("Video dars o'chirildi!", 'success');
                 fetchVideoLessons();

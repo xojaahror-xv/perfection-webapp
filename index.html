@@ -688,36 +688,7 @@
         </div>
     </div>
 
-    <!-- Firebase Configuration and SDK -->
-    <script type="module">
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-        import { getFirestore, collection, addDoc, getDocs, setDoc, doc, updateDoc, getDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
-
-        const firebaseConfig = {
-            apiKey: "AIzaSyA8EUgNduxpAJzGmCrE9j7C4FhMGHb9p98",
-            authDomain: "perfection-english.firebaseapp.com",
-            projectId: "perfection-english",
-            storageBucket: "perfection-english.firebasestorage.app",
-            messagingSenderId: "463266732967",
-            appId: "1:463266732967:web:55cabf7ec04024eaddf482",
-            measurementId: "G-4Z6ZG1H57G"
-        };
-
-        const app = initializeApp(firebaseConfig);
-        const db = getFirestore(app);
-
-        // Make db globally available
-        window.firebaseDB = db;
-        window.firebaseCollection = collection;
-        window.firebaseAddDoc = addDoc;
-        window.firebaseGetDocs = getDocs;
-        window.firebaseSetDoc = setDoc;
-        window.firebaseDoc = doc;
-        window.firebaseUpdateDoc = updateDoc;
-        window.firebaseGetDoc = getDoc;
-        window.firebaseDeleteDoc = deleteDoc;
-    </script>
     <script src="tests.js"></script>
-    <script src="app.js?v=15"></script>
+    <script src="app.js?v=16"></script>
 </body>
 </html>
