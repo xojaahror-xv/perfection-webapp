@@ -53,7 +53,7 @@ VISION_MODEL_CANDIDATES = [
 
 ALLOWED_ADMINS = [
     e.strip().lower()
-    for e in os.environ.get("ADMIN_EMAILS", "xojaahror06@gmail.com,azamatbekniyozov@gmail.com").split(",")
+       for e in os.environ.get("ADMIN_EMAILS", "xojaahror06@gmail.com").split(",")
     if e.strip()
 ]
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "perfection2026")
@@ -1208,6 +1208,11 @@ async def read_admin():
     return FileResponse("admin.html")
 
 
+try:
+    from telegram_bot import register_telegram
+    register_telegram(app)
+except Exception as e:
+    print(f"[telegram_bot] Ulanmadi: {e}")
 app.mount("/", StaticFiles(directory="."), name="static")
 
 if __name__ == "__main__":
