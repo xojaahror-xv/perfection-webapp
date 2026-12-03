@@ -4,6 +4,6 @@ pydantic
 python-multipart
 groq
 sqlalchemy
-psycopg2-binary
+psycopg[binary]
 aiogram>=3.7.0
 python-dotenv
